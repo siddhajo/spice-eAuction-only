@@ -25010,8 +25010,14 @@ async function leSaveLot(){
     // Non-numeric values just clear so the user can type the next.
     // Edit mode (wasEditing) leaves the field alone.
     const crptEl = document.getElementById('le-crpt');
+    // Continue from the number the server SAVED: it replaces a receipt
+    // number another device already used with the next free one.
     if (crptEl && !wasEditing) {
-      crptEl.value = _leIncrementCrpt(crptRaw);
+      const savedCrpt = (saved && saved.lot && saved.lot.crpt != null && String(saved.lot.crpt) !== '') ? String(saved.lot.crpt) : crptRaw;
+      crptEl.value = _leIncrementCrpt(savedCrpt);
+      if (saved && saved.crpt_reassigned && typeof toast === 'function') {
+        toast(`Crop receipt ${saved.crpt_reassigned.sent} was already used — saved as ${saved.crpt_reassigned.saved}`);
+      }
     }
     // Reserved Price — clear for next lot. User types per-lot; no
     // auto-increment by design.

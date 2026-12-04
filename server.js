@@ -10456,8 +10456,7 @@ function incrementCrptStr(prev) {
 // falls back to the configured starting number. When the operator sets a
 // starting number higher than the current running max, that wins — so a fresh
 // receipt book can jump the series forward.
-app.get('/api/crop-receipt/next', requireViewOrLotEntry, (req, res) => {
-  const db = getDb();
+function nextCropReceiptNo(db) {
   const startCfg = String((db.get(`SELECT value FROM company_settings WHERE key='crop_receipt_start_no'`) || {}).value || '').trim();
   const rows = db.all(`SELECT crpt FROM lots WHERE crpt IS NOT NULL AND TRIM(crpt) != ''`);
   let bestStr = null, bestNum = -1n;
@@ -10476,7 +10475,30 @@ app.get('/api/crop-receipt/next', requireViewOrLotEntry, (req, res) => {
   } else {
     next = startCfg;   // fresh book → configured start (may be '')
   }
-  res.json({ next });
+  return next;
+}
+
+// ONE SHARED SERIES, decided here at save — not on the phone.
+// Every Lot Entry (each phone, the desktop) seeds its field from
+// /api/crop-receipt/next ONCE and then counts up on its own. Two devices that
+// seeded at the same moment therefore counted up in parallel and saved the
+// same numbers — 766 receipt numbers shared between lots in the local data,
+// mostly across depots. So a NEW lot keeps the number it was sent only if no
+// other lot holds it; a taken number is replaced with the next free one, and
+// the response carries it back so the device continues from there.
+// Free text (no numeric tail, e.g. "RNS") is left exactly as typed — it is
+// not part of the series. Carry-forward, godown release and imports copy
+// the SOURCE lot's receipt on purpose and do not come through here.
+function claimCropReceipt(db, sent) {
+  const v = String(sent == null ? '' : sent).trim();
+  if (!/^\D*?\d+$/.test(v)) return v;
+  const taken = db.get("SELECT 1 AS x FROM lots WHERE UPPER(TRIM(COALESCE(crpt,''))) = UPPER(?) LIMIT 1", [v]);
+  return taken ? (nextCropReceiptNo(db) || v) : v;
+}
+
+app.get('/api/crop-receipt/next', requireViewOrLotEntry, (req, res) => {
+  const db = getDb();
+  res.json({ next: nextCropReceiptNo(db) });
 });
 
 // Set a lot's invoice split group from Price Entry. Kept separate from the
@@ -11776,6 +11798,10 @@ app.post('/api/lots', requireLotWrite, (req, res) => {
     }
   }
 
+  // Synchronous from here to the INSERT, so no other request can claim the
+  // same receipt number in between.
+  const sentCrpt = String(l.crpt || '').trim();
+  l.crpt = claimCropReceipt(db, sentCrpt);
   const info = db.run(
     `INSERT INTO lots (auction_id,lot_no,crop,grade,crpt,branch,state,trader_id,name,padd,ppla,ppin,pstate,pst_code,cr,pan,tel,aadhar,bags,litre,qty,gross_wt,sample_wt,moisture,reserved_price,user_id,bank_id,immediate_payment,reserved,gunny,godown)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -11792,7 +11818,10 @@ app.post('/api/lots', requireLotWrite, (req, res) => {
   // Return the inserted lot so the mobile UI can refresh from the response
   // without an extra round-trip. Desktop UI ignores the body and re-fetches.
   const lot = db.get('SELECT * FROM lots WHERE id = ?', [info.lastInsertRowid]);
-  res.json({ success: true, lot, grade2Alert: grade2Alert || null });
+  // crpt_reassigned: the receipt number sent was already used and the lot was
+  // given lot.crpt instead — the device continues its series from that.
+  res.json({ success: true, lot, grade2Alert: grade2Alert || null,
+    crpt_reassigned: (sentCrpt && lot && lot.crpt !== sentCrpt) ? { sent: sentCrpt, saved: lot.crpt } : null });
 });
 
 app.put('/api/lots/:id', requireLotWrite, (req, res) => {
@@ -19703,9 +19732,11 @@ app.post('/api/invoices/export-selected', requireExport, async (req, res) => {
       { header: 'BILL AMOUNT', key: 'tot',    width: 16, numFmt: '#,##0.00'  },
       // Last column, matching the PDF — a reference figure, kept clear of
       // the money columns. Whole kilometres, like the Sales Invoice screen:
-      // '#,##0.0' printed "70.0" for every route. The optional decimals keep
-      // a half-kilometre route honest instead of rounding it away.
-      { header: 'DIST (KM)',   key: 'distance_km', width: 11, numFmt: '#,##0.##' },
+      // '#,##0.0' printed "70.0" for every route, and '#,##0.##' printed
+      // "70." — Excel always draws the decimal point a pattern contains, even
+      // with no digits after it. General prints 70 for a whole route and
+      // 70.5 for a half-kilometre one, so nothing is rounded away.
+      { header: 'DIST (KM)',   key: 'distance_km', width: 11, numFmt: 'General' },
     ];
     // createExcelBuffer renders opts.sections as a titled group band then its
     // rows. Pass one section per lorry.
