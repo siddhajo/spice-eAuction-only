@@ -2579,6 +2579,13 @@ async function saveLot(){
     await loadStats();updUI();
     renderRecentLots();
     if(selT)loadSellerBookings(selT.id);
+    // The server owns the crop receipt series: if the number on this phone
+    // was already used (another phone counting the same range), the lot was
+    // saved with the next free one. Continue from what was SAVED, so the +1
+    // in resetFormKeepSeller picks up after it.
+    var crEl=document.getElementById('le-crpt');
+    if(crEl&&d.lot&&d.lot.crpt!=null&&String(d.lot.crpt)!=='')crEl.value=d.lot.crpt;
+    if(d.crpt_reassigned)toast('Crop receipt '+d.crpt_reassigned.sent+' was already used — saved as '+d.crpt_reassigned.saved,false);
     // Keep seller, clear only entry fields, auto-select next lot
     resetFormKeepSeller();
   }catch(e){toast('Save failed',true)}
