@@ -5950,6 +5950,112 @@ app.put('/api/traders/:id/bank-default/:bankId', requireAnyPermission('trader_wr
   res.json({ success: true });
 });
 
+// ── Sellers "Banks" sheet → trader_banks ──────────────────────
+// Shared by BOTH import doors: the Sellers screen's own importer
+// (/api/traders/import) and Import Old Data (/api/import-old-data/run).
+// One implementation on purpose — two copies of a rule about which human
+// owns which bank account is two chances to pay the wrong person.
+//
+// The Sellers export writes trader_banks child rows to a second worksheet
+// named "Banks", because a seller may hold several accounts while the
+// traders row carries only the default in its legacy ifsc/acctnum/
+// holder_name columns. No such sheet (a hand-made file, or an export from
+// before this existed) → returns zeros and nothing happens.
+//
+// Returns { imported, skipped }.
+function importTraderBanksSheet(db, workbook) {
+  const sheetName = (workbook.SheetNames || []).find(n => /^banks?$/i.test(String(n).trim()));
+  if (!sheetName) return { imported: 0, skipped: 0 };
+  const ws = workbook.Sheets[sheetName];
+  if (!ws) return { imported: 0, skipped: 0 };
+
+  // Same ".0" trim the party importers apply: a number-formatted account
+  // number surfaces from SheetJS as "41946126252.0".
+  const clean = (v) => {
+    let t = String(v == null ? '' : v).trim();
+    if (/^\d+\.0+$/.test(t)) t = t.slice(0, t.indexOf('.'));
+    return t;
+  };
+  const mapCol = (row, ...names) => {
+    for (const n of names) { if (row[n] !== undefined) return clean(row[n]); }
+    const keys = Object.keys(row);
+    for (const n of names) {
+      const found = keys.find(k => k.toUpperCase() === n.toUpperCase());
+      if (found && row[found] !== undefined) return clean(row[found]);
+    }
+    return '';
+  };
+
+  const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
+  // Resolve owners and detect duplicates from memory, not with a query per
+  // row. The owner match is on UPPER(TRIM(...)) of three columns, which no
+  // index can serve — so a per-row lookup is a full scan of the seller
+  // master for every bank line. On the live data (5,069 sellers, 2,664
+  // banks) that was ~13.5M row comparisons and took 12 MINUTES; two upfront
+  // passes bring it to seconds.
+  const nkey = (...parts) => parts.map(v => String(v == null ? '' : v).trim().toUpperCase()).join('\u0001');
+  const ownerByKey = new Map();
+  for (const t of db.all('SELECT id, name, cr, user_id FROM traders')) {
+    ownerByKey.set(nkey(t.name, t.cr, t.user_id), t.id);
+  }
+  const seenBank = new Set();
+  for (const b of db.all('SELECT trader_id, acctnum, ifsc FROM trader_banks')) {
+    seenBank.add(nkey(b.trader_id, b.acctnum, b.ifsc));
+  }
+  // Sellers whose existing default has already been cleared in this run, so
+  // one with several rows flagged default costs one UPDATE, not one per row.
+  const defaultCleared = new Set();
+
+  let imported = 0, skipped = 0;
+  for (const row of rows) {
+    const bName   = mapCol(row, 'NAME', 'SELLER', 'TRADER');
+    const bCr     = mapCol(row, 'CR', 'GSTIN');
+    const bUserId = mapCol(row, 'USER_ID', 'USERID', 'UID');
+    const acct    = mapCol(row, 'ACCTNUM', 'ACCOUNT', 'ACCNO', 'ACC_NO', 'ACCOUNT_NO');
+    const ifsc    = mapCol(row, 'IFSC', 'IFS_CODE', 'IFSCODE');
+    if (!bName || (!acct && !ifsc)) { skipped++; continue; }
+    // Resolve the owner on the SAME triple the seller dedup uses. Names
+    // repeat, so matching on the name alone would hang an account off
+    // whichever namesake sorted first — a wrong-account payout.
+    const ownerId = ownerByKey.get(nkey(bName, bCr, bUserId));
+    if (ownerId == null) { skipped++; continue; }
+    // (trader_id, acctnum, ifsc) is what makes a bank the same bank, so
+    // re-importing a file tops up rather than duplicating.
+    const bankKey = nkey(ownerId, acct, ifsc);
+    if (seenBank.has(bankKey)) { skipped++; continue; }
+    seenBank.add(bankKey);
+    const isDefault = /^(1|y|yes|true|default)$/i.test(String(mapCol(row, 'IS_DEFAULT', 'DEFAULT')).trim()) ? 1 : 0;
+    if (isDefault && !defaultCleared.has(ownerId)) {
+      db.run('UPDATE trader_banks SET is_default = 0 WHERE trader_id = ?', [ownerId]);
+      defaultCleared.add(ownerId);
+    }
+    db.run(`INSERT INTO trader_banks (trader_id, bank_name, branch, acctnum, ifsc, holder_name, account_type, is_default)
+            VALUES (?,?,?,?,?,?,?,?)`,
+      [ownerId,
+       mapCol(row, 'BANK_NAME', 'BANK'),
+       mapCol(row, 'BRANCH', 'BANK_BRANCH'),
+       acct, ifsc,
+       mapCol(row, 'HOLDER_NAME', 'HOLDER_NM', 'HOLDER', 'ACCOUNT_HOLDER'),
+       mapCol(row, 'ACCOUNT_TYPE', 'ACCT_TYPE', 'TYPE'),
+       isDefault]);
+    imported++;
+  }
+
+  // Several exports read traders.acctnum/ifsc/holder_name directly, so the
+  // legacy columns must agree with whichever bank is now default — the same
+  // lockstep the bank-default endpoint maintains. One statement, not one per
+  // seller, for the reason given above.
+  try {
+    db.run(`UPDATE traders SET
+              acctnum     = COALESCE((SELECT b.acctnum     FROM trader_banks b WHERE b.trader_id = traders.id AND b.is_default = 1 LIMIT 1), acctnum),
+              ifsc        = COALESCE((SELECT b.ifsc        FROM trader_banks b WHERE b.trader_id = traders.id AND b.is_default = 1 LIMIT 1), ifsc),
+              holder_name = COALESCE((SELECT b.holder_name FROM trader_banks b WHERE b.trader_id = traders.id AND b.is_default = 1 LIMIT 1), holder_name)
+            WHERE EXISTS (SELECT 1 FROM trader_banks b WHERE b.trader_id = traders.id AND b.is_default = 1)`);
+  } catch (_) {}
+
+  return { imported, skipped };
+}
+
 // ── Import Sellers from XLS/XLSX ──────────────────────────────
 app.post('/api/traders/import', requireTraderWrite, upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
@@ -6034,8 +6140,8 @@ app.post('/api/traders/import', requireTraderWrite, upload.single('file'), async
       const tan = mapCol(row, 'TAN', 'TAN_NO', 'TAN_NUMBER').toUpperCase();
       const dob = mapCol(row, 'DOB', 'DATE_OF_BIRTH', 'DATEOFBIRTH', 'BIRTH_DATE', 'BIRTHDATE', 'DATE_OF_BIRTH');
 
-      db.run(`INSERT INTO traders (name,cr,pan,tan,tel,aadhar,padd,ppla,pin,pstate,pst_code,ifsc,acctnum,holder_name,user_id,dob)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      db.run(`INSERT INTO traders (name,cr,pan,tan,tel,aadhar,padd,ppla,pin,pstate,pst_code,ifsc,acctnum,holder_name,user_id,dob,whatsapp,email)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [name, cr,
          pan,
          tan,
@@ -6048,18 +6154,30 @@ app.post('/api/traders/import', requireTraderWrite, upload.single('file'), async
          mapCol(row, 'PST_CODE', 'ST_CODE', 'STATE_CODE', 'STATECODE'),
          mapCol(row, 'IFSC', 'IFS_CODE', 'IFSCODE', 'IFS'),
          mapCol(row, 'ACCTNUM', 'ACCOUNT', 'ACCNO', 'ACC_NO', 'ACCOUNT_NO', 'ACCOUNTNO'),
-         mapCol(row, 'HOLDER_NAME', 'HOLDER', 'ACCOUNT_HOLDER'),
-         userId, dob]);
+         // HOLDER_NM is the DBF's 10-char spelling, which the Sellers XLSX
+         // export also used until it was widened to HOLDER_NAME — a file
+         // exported before that change must still import its holder.
+         mapCol(row, 'HOLDER_NAME', 'HOLDER_NM', 'HOLDER', 'ACCOUNT_HOLDER'),
+         userId, dob,
+         // Both are on the Sellers export and the traders table; omitting
+         // them here silently dropped a seller's WhatsApp number and email
+         // on every re-import.
+         mapCol(row, 'WHATSAPP', 'WHATS_APP', 'WA', 'WHATSAPP_NO', 'WHATSAPP_NUMBER'),
+         mapCol(row, 'EMAIL', 'E_MAIL', 'MAIL', 'EMAIL_ID')]);
       imported++;
     }
 
+    // The Sellers export's second worksheet. Shared with Import Old Data —
+    // see importTraderBanksSheet.
+    const bankRes = importTraderBanksSheet(db, workbook);
+    const banksImported = bankRes.imported, banksSkipped = bankRes.skipped;
     fs.unlink(req.file.path, () => {});
     // The importers build their INSERT parameters column-by-column from the
     // spreadsheet rather than from one object, so they can't go through
     // normalizeTrader/normalizeBuyer. Normalise the freshly-written rows
     // instead — same rule, and it only rewrites rows that actually differ.
     try { backfillPartyCase(db); } catch (_) {}
-    res.json({ success: true, imported, skipped, total: rows.length });
+    res.json({ success: true, imported, skipped, total: rows.length, banksImported, banksSkipped });
   } catch (e) {
     if (req.file) fs.unlink(req.file.path, () => {});
     res.status(400).json({ error: e.message });
@@ -6300,7 +6418,20 @@ app.post('/api/buyers/import', requireBuyerWrite, upload.single('file'), async (
       if (!buyerVal) { skipped++; continue; }
 
       if (mode === 'append') {
-        const existing = db.get('SELECT id FROM buyers WHERE buyer = ?', [buyerVal]);
+        // Dedup on (buyer, code), NOT on buyer alone. A buyer code is reused
+        // by different firms — the live master has eight of them (BINOY is
+        // both KANDATHINKAL SPICES/KS and KOKO SPICES/KO) — and matching on
+        // the code by itself skipped the second firm every time, so restoring
+        // a master through this door quietly lost one buyer per collision.
+        // (buyer, code) is unique in practice and is the same key Import Old
+        // Data uses. A file with no CODE column still compares code against
+        // '' for every row, which is the old behaviour.
+        const existing = db.get(
+          `SELECT id FROM buyers
+            WHERE UPPER(TRIM(buyer)) = UPPER(TRIM(?))
+              AND UPPER(TRIM(COALESCE(code,''))) = UPPER(TRIM(?))
+            LIMIT 1`,
+          [buyerVal, code]);
         if (existing) { skipped++; continue; }
       }
 
@@ -24809,7 +24940,7 @@ const IMPORT_MODULES = {
     // `traders` columns (see db.js) because the /run INSERT lists every field
     // here as a column name — an unknown column would break the whole import.
     fields: ['name','cr','pan','tan','tel','aadhar','padd','ppla','pin','pstate','pst_code',
-             'ifsc','acctnum','holder_name','user_id','dob'],
+             'ifsc','acctnum','holder_name','user_id','dob','whatsapp','email'],
     aliases: {
       name: ['name','seller','planter','trader'],
       cr: ['cr','gstin'],
@@ -24818,23 +24949,53 @@ const IMPORT_MODULES = {
       padd: ['padd','address','add','add1','address1'],
       ppla: ['ppla','place','pla','city'],
       pin: ['pin','pincode','zip'],
+      // `holder_nm` is the DBF's 10-char spelling, which the Sellers XLSX
+      // export also used until it was widened to HOLDER_NAME. Both are
+      // accepted so a file exported before that change still maps.
+      holder_name: ['holder_name','holder_nm','account_holder','holder'],
+      acctnum: ['acctnum','account_no','account_number','acct_no','ac_no'],
       user_id: ['user_id','userid','uid','user','user_name','username','user_code','login','login_id'],
       dob: ['dob','date_of_birth','dateofbirth','birth_date','birthdate'],
+      whatsapp: ['whatsapp','whats_app','wa','whatsapp_no','whatsapp_number'],
+      email: ['email','e_mail','mail','email_id'],
     },
   },
   buyers: {
     label: 'Buyers',
     table: 'buyers',
+    // `code` is half the duplicate key, so the Buyers export must emit a CODE
+    // column — without it this key never maps and a re-import inserts a
+    // second copy of every buyer instead of skipping it.
     keyCols: ['buyer','code'],
     fields: ['buyer','buyer1','code','sbl','add1','add2','pla','pin','state',
-             'st_code','gstin','pan','tan','tel','ti','sale','email'],
+             'st_code','gstin','pan','tan','tel','ti','sale','email','tdsq','dob',
+             // Consignee (Shipped To) — a separate party with its own
+             // statutory identifiers, printed on the sales invoice.
+             'cbuyer1','cadd1','cadd2','cpla','cpin','cstate','cst_code',
+             'cgstin','csbl','cpan'],
     aliases: {
+      // `code` stays ahead of nothing here: field `buyer` is resolved first
+      // and takes the BUYER column, so a file carrying both lands correctly.
       buyer: ['buyer','buyer_code','code'],
       buyer1: ['buyer1','buyer_name','name'],
       pla: ['pla','place','city'],
       pin: ['pin','pincode','zip'],
       pan: ['pan','pan_no','pan_number'],
       tan: ['tan','tan_no','tan_number'],
+      sbl: ['sbl','sbl_no','sbl_code','licence','licence_no'],
+      tdsq: ['tdsq','tds','tds_q'],
+      email: ['email','e_mail','mail','email_id'],
+      dob: ['dob','date_of_birth','dateofbirth','birth_date','birthdate'],
+      cbuyer1: ['cbuyer1','consignee','consignee_name'],
+      cadd1: ['cadd1','consignee_address','consignee_add1'],
+      cadd2: ['cadd2','consignee_add2'],
+      cpla: ['cpla','consignee_place','consignee_city'],
+      cpin: ['cpin','consignee_pin','consignee_pincode'],
+      cstate: ['cstate','consignee_state'],
+      cst_code: ['cst_code','consignee_state_code'],
+      cgstin: ['cgstin','consignee_gstin'],
+      csbl: ['csbl','consignee_sbl'],
+      cpan: ['cpan','consignee_pan'],
     },
   },
   // Auction lots — the one module whose parent row (the auction) is created
@@ -25744,6 +25905,10 @@ app.post('/api/import-old-data/run', requireAdmin, upload.single('file'), (req, 
   // exports without a SALE column still land with a correct sale type. Stays
   // 0 for modules whose table has no `sale` column.
   let saleDerived = 0;
+  // Sellers-only: rows taken from the export's second "Banks" worksheet.
+  // Hoisted out of the try block so the response builder can read them;
+  // they stay 0 for every other module and on dry runs.
+  let banksImported = 0, banksSkipped = 0;
   const errors = [];
   // Per-row record of every skipped (duplicate) row so the operator can
   // audit WHAT was skipped and WHY — the plain `skipped` count alone hid
@@ -26012,6 +26177,23 @@ app.post('/api/import-old-data/run', requireAdmin, upload.single('file'), (req, 
         if (errors.length < 50) errors.push({ row: i + 2, error: e.message });
       }
     }
+
+    // ── Sellers: the export's second "Banks" worksheet ──
+    // Runs after the loop above, because a bank row can only attach to a
+    // seller that already exists. Same helper the Sellers screen's own
+    // importer uses, so the two doors cannot disagree about which human
+    // owns which account. Skipped on a dry run — it writes.
+    if (moduleKey === 'sellers' && !dryRun) {
+      try {
+        const bres = importTraderBanksSheet(db, wb);
+        banksImported = bres.imported;
+        banksSkipped  = bres.skipped;
+      } catch (e) {
+        // Non-fatal: the sellers themselves imported fine, and a failure
+        // here must not roll that back or hide it behind a 400.
+        errors.push({ row: 0, error: 'Banks sheet: ' + e.message });
+      }
+    }
   } catch (e) {
     fs.unlink(req.file.path, () => {});
     return res.status(400).json({ error: e.message });
@@ -26071,6 +26253,9 @@ app.post('/api/import-old-data/run', requireAdmin, upload.single('file'), (req, 
   res.json({
     success: true, module: moduleKey, dryRun,
     total, imported, skipped, failed,
+    // Sellers only — 0 everywhere else. Lets the UI report the accounts
+    // rather than leaving them invisible behind the seller count.
+    banksImported, banksSkipped,
     // Number of rows whose seller / buyer name was overridden by the
     // master record (GSTIN match). 0 when the module isn't in
     // IMPORT_NAME_BY_GSTIN — the UI can choose to hide the line.

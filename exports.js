@@ -490,6 +490,27 @@ async function createExcelBuffer(sheetName, columns, rows, opts) {
     try { autofitColumns(ws, afOpts); } catch (_) {}
   }
 
+  // ── Extra sheets (optional) ──
+  // A flat sheet per entry, headers on row 1, for data that does not fit the
+  // main table's shape — a one-to-many child list, typically. Deliberately
+  // plain: no brand band, no totals, because these exist to be re-read by
+  // machine, and whatever reads them finds the headers where it expects.
+  //   opts.extraSheets: [{ name, columns:[{header,key,width}], rows }]
+  for (const extra of (opts.extraSheets || [])) {
+    if (!extra || !Array.isArray(extra.columns)) continue;
+    const xs = wb.addWorksheet(extra.name || 'Sheet');
+    xs.columns = extra.columns.map(c => ({ key: c.key, width: c.width || 15 }));
+    const xh = xs.getRow(1);
+    extra.columns.forEach((c, i) => { xh.getCell(i + 1).value = c.header; });
+    xh.font = { bold: true, size: pt(10) };
+    xh.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8E4DD' } };
+    xh.commit();
+    for (const r of (extra.rows || [])) {
+      xs.addRow(extra.columns.map(c => (r[c.key] == null ? '' : r[c.key])));
+    }
+    if (opts.autofit !== false) { try { autofitColumns(xs, {}); } catch (_) {} }
+  }
+
   return wb.xlsx.writeBuffer();
 }
 
@@ -2568,35 +2589,88 @@ async function exportTradeReportInvoice(db, auctionId, _state, extra) {
 }
 
 // ── Export router ────────────────────────────────────────────
-// ── Master Data: Sellers (mirrors the NAM.DBF column set) ─────
-// Full, unfiltered seller master. Column order/names match exportTradersDbf
-// in dbf-exports.js so the .xlsx and .dbf outputs are equivalent. All
-// columns are text (no numFmt) to preserve leading zeros in PIN / account
-// numbers / phone numbers.
+// ── Master Data: Sellers ──────────────────────────────────────
+// Full, unfiltered seller master. The leading columns keep the NAM.DBF
+// names/order (see exportTradersDbf in dbf-exports.js) so the two outputs
+// stay readable side by side; TAN / USER_ID / DOB / WHATSAPP / EMAIL have no
+// DBF counterpart and are appended after them. All columns are text (no
+// numFmt) to preserve leading zeros in PIN / account / phone numbers.
+//
+// `skipCompanyHeader` is what makes this file RE-IMPORTABLE. The brand band
+// is three merged rows, which pushes the column headers to row 4 — and
+// Import Old Data reads row 1 as its header row, so a branded file maps zero
+// columns and counts the band itself as data. This is a master-data
+// interchange file, so the headers must BE row 1.
+//
+// HOLDER_NAME, not the DBF's HOLDER_NM: the 10-char cap is a DBF limit, and
+// the importer (and sellers-template.xlsx) both spell it in full. The
+// importer still accepts `holder_nm` so files exported before this change
+// keep working — see IMPORT_MODULES.sellers.aliases in server.js.
 async function exportSellersXlsx(db) {
   const rows = db.all('SELECT * FROM traders ORDER BY name');
   const cols = [
-    { header: 'NAME',      key: 'name',        width: 30 },
-    { header: 'CR',        key: 'cr',          width: 22 },
-    { header: 'PAN',       key: 'pan',         width: 14 },
-    { header: 'TAN',       key: 'tan',         width: 14 },
-    { header: 'TEL',       key: 'tel',         width: 16 },
-    { header: 'AADHAR',    key: 'aadhar',      width: 16 },
-    { header: 'PADD',      key: 'padd',        width: 40 },
-    { header: 'PPLA',      key: 'ppla',        width: 18 },
-    { header: 'PIN',       key: 'pin',         width: 10 },
-    { header: 'PSTATE',    key: 'pstate',      width: 16 },
-    { header: 'PST_CODE',  key: 'pst_code',    width: 10 },
-    { header: 'IFSC',      key: 'ifsc',        width: 14 },
-    { header: 'ACCTNUM',   key: 'acctnum',     width: 20 },
-    { header: 'HOLDER_NM', key: 'holder_name', width: 30 },
-    { header: 'USER_ID',   key: 'user_id',     width: 16 },
-    { header: 'DOB',       key: 'dob',         width: 14 },
+    { header: 'NAME',        key: 'name',        width: 30 },
+    { header: 'CR',          key: 'cr',          width: 22 },
+    { header: 'PAN',         key: 'pan',         width: 14 },
+    { header: 'TAN',         key: 'tan',         width: 14 },
+    { header: 'TEL',         key: 'tel',         width: 16 },
+    { header: 'AADHAR',      key: 'aadhar',      width: 16 },
+    { header: 'PADD',        key: 'padd',        width: 40 },
+    { header: 'PPLA',        key: 'ppla',        width: 18 },
+    { header: 'PIN',         key: 'pin',         width: 10 },
+    { header: 'PSTATE',      key: 'pstate',      width: 16 },
+    { header: 'PST_CODE',    key: 'pst_code',    width: 10 },
+    { header: 'IFSC',        key: 'ifsc',        width: 14 },
+    { header: 'ACCTNUM',     key: 'acctnum',     width: 20 },
+    { header: 'HOLDER_NAME', key: 'holder_name', width: 30 },
+    { header: 'USER_ID',     key: 'user_id',     width: 16 },
+    { header: 'DOB',         key: 'dob',         width: 14 },
+    { header: 'WHATSAPP',    key: 'whatsapp',    width: 16 },
+    { header: 'EMAIL',       key: 'email',       width: 28 },
   ];
-  return createExcelBuffer('Sellers', cols, rows, { db, title: 'Sellers' });
+  // ── Banks: a second sheet, because this is one-to-many ──
+  // A seller may hold several accounts (the live master runs to five), and
+  // the traders row carries only the DEFAULT one in its legacy
+  // ifsc/acctnum/holder_name columns. Flattening the rest into BANK1_*…
+  // BANK5_* would add thirty columns that are empty for 96% of sellers, so
+  // the child rows get their own sheet instead.
+  //
+  // NAME + CR + USER_ID identify the owner: that triple is what the sellers
+  // importer already treats as one seller, and it is unique across the live
+  // master. Seller names alone are NOT unique, so a bank keyed on the name
+  // would attach to whichever namesake sorted first — which is how money
+  // gets paid to the wrong account.
+  const banks = db.all(`SELECT t.name, t.cr, t.user_id,
+                               b.bank_name, b.branch, b.acctnum, b.ifsc,
+                               b.holder_name, b.account_type, b.is_default
+                          FROM trader_banks b
+                          JOIN traders t ON t.id = b.trader_id
+                         ORDER BY t.name, b.is_default DESC, b.id`);
+  const bankCols = [
+    { header: 'NAME',         key: 'name',         width: 30 },
+    { header: 'CR',           key: 'cr',           width: 22 },
+    { header: 'USER_ID',      key: 'user_id',      width: 16 },
+    { header: 'BANK_NAME',    key: 'bank_name',    width: 28 },
+    { header: 'BRANCH',       key: 'branch',       width: 22 },
+    { header: 'ACCTNUM',      key: 'acctnum',      width: 22 },
+    { header: 'IFSC',         key: 'ifsc',         width: 14 },
+    { header: 'HOLDER_NAME',  key: 'holder_name',  width: 30 },
+    { header: 'ACCOUNT_TYPE', key: 'account_type', width: 14 },
+    { header: 'IS_DEFAULT',   key: 'is_default',   width: 10 },
+  ];
+  return createExcelBuffer('Sellers', cols, rows, {
+    db, title: 'Sellers', skipCompanyHeader: true,
+    extraSheets: [{ name: 'Banks', columns: bankCols, rows: banks }],
+  });
 }
 
-// ── Master Data: Buyers (mirrors the SBL.DBF column set) ──────
+// ── Master Data: Buyers ───────────────────────────────────────
+// The leading columns keep the SBL.DBF names/order; everything from CODE
+// onward has no DBF counterpart. The consignee block matters because the
+// ship-to party is often a different legal entity with its own statutory
+// identifiers — dropping it from the export silently halved what a restored
+// buyer master knows. See exportSellersXlsx above for why the brand band is
+// skipped.
 async function exportBuyersXlsx(db) {
   const rows = db.all('SELECT * FROM buyers ORDER BY buyer');
   // SALE defaults to 'L' to match the DBF export's fallback.
@@ -2616,8 +2690,27 @@ async function exportBuyersXlsx(db) {
     { header: 'TEL',     key: 'tel',     width: 16 },
     { header: 'TI',      key: 'ti',      width: 12 },
     { header: 'SALE',    key: 'sale',    width: 6 },
+    // App-only columns (no DBF counterpart). CODE leads because it is half
+    // the importer's duplicate key — without it a re-import inserts a second
+    // copy of every buyer instead of skipping it.
+    { header: 'CODE',     key: 'code',     width: 12 },
+    { header: 'SBL',      key: 'sbl',      width: 16 },
+    { header: 'EMAIL',    key: 'email',    width: 28 },
+    { header: 'TDSQ',     key: 'tdsq',     width: 8 },
+    { header: 'DOB',      key: 'dob',      width: 14 },
+    // Consignee (Shipped To) — its own party, its own identifiers.
+    { header: 'CBUYER1',  key: 'cbuyer1',  width: 30 },
+    { header: 'CADD1',    key: 'cadd1',    width: 40 },
+    { header: 'CADD2',    key: 'cadd2',    width: 40 },
+    { header: 'CPLA',     key: 'cpla',     width: 18 },
+    { header: 'CPIN',     key: 'cpin',     width: 10 },
+    { header: 'CSTATE',   key: 'cstate',   width: 16 },
+    { header: 'CST_CODE', key: 'cst_code', width: 10 },
+    { header: 'CGSTIN',   key: 'cgstin',   width: 18 },
+    { header: 'CSBL',     key: 'csbl',     width: 16 },
+    { header: 'CPAN',     key: 'cpan',     width: 14 },
   ];
-  return createExcelBuffer('Buyers', cols, rows, { db, title: 'Buyers' });
+  return createExcelBuffer('Buyers', cols, rows, { db, title: 'Buyers', skipCompanyHeader: true });
 }
 
 const EXPORT_TYPES = {
