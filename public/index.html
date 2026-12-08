@@ -37090,6 +37090,32 @@ let _sbPreviewUrl = null;
 function _sbClearPreviewUrl(){
   if (_sbPreviewUrl) { try { URL.revokeObjectURL(_sbPreviewUrl); } catch(_){} _sbPreviewUrl = null; }
 }
+// The report PDF's URL — the very document Excel / PDF / Print produce, so
+// the preview can never drift from what the operator files. Mirrors
+// _expPdfUrl on the Exports screen: returns null (having said why) when no
+// auction is picked, so callers can simply bail.
+function _sbPdfUrl(){
+  if (!sbAuctionId()) { alert('Select a auction first'); return null; }
+  return B + `/api/spice-board-reports/${sbCurrent()}/export?${sbQueryString({format:'pdf'})}`;
+}
+// Ask that endpoint for a LINK instead of the bytes (?previewlink=1, parked
+// by the interceptor in server.js) so the iframe — and Save inside its
+// viewer — carries the report's real filename rather than a blob id.
+// Revokes the previously embedded blob first; the fallback below is the only
+// thing that ever makes one. Returns the href to embed, or null on failure
+// (already reported to the operator).
+async function _sbPdfLink(){
+  const url = _sbPdfUrl();
+  if (!url) return null;
+  _sbClearPreviewUrl();
+  const got = await _pdfPreviewHref(url);
+  if (!got) return null;
+  if (got.href) return got.href;
+  // Endpoint answered with bytes rather than a link — still showable, just
+  // unnamed. Parked on _sbPreviewUrl so the next preview can revoke it.
+  _sbPreviewUrl = URL.createObjectURL(got.blob);
+  return _sbPreviewUrl;
+}
 async function sbLoadPreview(){
   if (!sbAuctionId()) { alert('Select a auction first'); return; }
   const t = sbCurrent();
@@ -37109,7 +37135,6 @@ async function sbLoadPreview(){
     // embedded viewer offers its real filename.
     const link = await _sbPdfLink();
     if (!link) return;
-    _sbClearPreviewUrl();
     if (root) root.innerHTML = `<iframe title="Report preview" src="${link}" style="width:100%;height:580px;border:0;border-radius:6px;background:#fff"></iframe>`;
     if (typeof hideNudge === 'function') hideNudge('spiceBoard');
   });
