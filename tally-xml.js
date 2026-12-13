@@ -1968,8 +1968,19 @@ function generRDPurchaseXML(rows, cfg, opts = {}) {
     // reference is a clean figure; its fractional remainder folds into the GST
     // ref below (this voucher's round-off sink), so the bill allocations still
     // sum EXACTLY to the party AMOUNT.
+    //
+    // When the dealer's DEBIT NOTE exists (row.debitNote), SE IS that note's
+    // total, worked out exactly as generDebitNoteXML does — nearest rupee from
+    // its own components when tally rounding is on, else the stored total —
+    // so the SE ref equals the debit note voucher to the rupee. The gap to
+    // seAmtExact (per-lot payable rounding, a few rupees at most) folds into
+    // the GST ref exactly like the rounding remainder did.
     const seAmtExact = r2(grossGoods - lotPayableSum);
-    const seAmt   = tlyrnd ? r0(seAmtExact) : seAmtExact;
+    const dn = row.debitNote;
+    const dnSe = dn
+      ? (tlyrnd ? r0(r2(dn.amount + dn.cgst + dn.sgst + dn.igst)) : r2(dn.total))
+      : null;
+    const seAmt   = dnSe != null ? dnSe : (tlyrnd ? r0(seAmtExact) : seAmtExact);
     const seAlloc = seAmt !== 0 ? `
 <BILLALLOCATIONS.LIST>
 <NAME>${xe(`${taxNm}/${season}/SE`)}</NAME>
@@ -4065,6 +4076,35 @@ function buildRDPurchaseRows(db, auctionId, cfg) {
     ORDER BY lot_no
   `);
 
+  // The dealer's DEBIT NOTE for this trade — its total becomes the voucher's
+  // "{invo}/{season}/SE" bill reference (see generRDPurchaseXML), so the SE
+  // ref and the debit note voucher that settles it carry the SAME rupee
+  // figure. Deriving SE as grossGoods − Σ whole-rupee lot payables leaked each
+  // lot's payable rounding (±0.50/lot) into SE and left it a rupee or two
+  // off the note. One DN per (trade, dealer) — matched by trader_id, falling
+  // back to the name for rows that pre-date the FK. A dealer with more than
+  // one RD purchase in the trade gets no DN figure (the single note covers
+  // all of them, so pinning it to each voucher would double it) and keeps the
+  // derived SE.
+  const _auc = db.prepare('SELECT ano FROM auctions WHERE id = ?').get(auctionId);
+  const _dns = _auc ? db.prepare(
+    `SELECT trader_id, name, amount, cgst, sgst, igst, total
+       FROM debit_notes WHERE TRIM(ano) = TRIM(?) ORDER BY id`
+  ).all(_auc.ano) : [];
+  const _nm = (s) => String(s || '').trim().toUpperCase();
+  const _purchCount = {};
+  for (const p of raw) _purchCount[_nm(p.name)] = (_purchCount[_nm(p.name)] || 0) + 1;
+  const _dnFor = (p) => {
+    if (_purchCount[_nm(p.name)] !== 1) return null;
+    const d = (p.trader_id != null && _dns.find(x => x.trader_id != null && Number(x.trader_id) === Number(p.trader_id)))
+           || _dns.find(x => _nm(x.name) === _nm(p.name));
+    return d ? {
+      amount: Number(d.amount || 0), cgst: Number(d.cgst || 0),
+      sgst: Number(d.sgst || 0), igst: Number(d.igst || 0),
+      total: Number(d.total || 0),
+    } : null;
+  };
+
   return raw.map((p) => {
     const lots = lotsStmt.all(auctionId, p.name).map(l => ({
       lot: l.lot, bag: l.bag, qty: l.qty, rate: l.rate,
@@ -4118,6 +4158,8 @@ function buildRDPurchaseRows(db, auctionId, cfg) {
       total:        r2(r2(amounttot) + Number(p.cgst || 0) + Number(p.sgst || 0) + Number(p.igst || 0)),
       totalRounded: r0(r2(amounttot) + Number(p.cgst || 0) + Number(p.sgst || 0) + Number(p.igst || 0)),
       voucherNum: p.invo || String(p.id),
+      // This dealer's debit note for the trade (null when none raised yet).
+      debitNote: _dnFor(p),
     };
   });
 }

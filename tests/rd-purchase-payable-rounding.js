@@ -108,5 +108,27 @@ const xmlA = generRDPurchaseXML([row(125)], { ...cfg, tally_purchase_bill_ref_pr
 const nameA = (billAllocs(xmlA).find(x => x.name.includes('/201/')) || {}).name;
 check('prefix "A" → "A14/201/2026-27"', nameA === 'A14/201/2026-27', `got ${nameA}`);
 
+// ── [6] With a debit note, SE IS the debit note's total ──
+// Live case (note 179, one lot): derived SE 12423.50 → 12424, debit note
+// 12423.27 → 12423. The SE ref must carry the note's figure so it equals the
+// debit note voucher; the gap folds into the GST ref and the voucher still
+// balances.
+console.log('\n[6] SE bill ref = the dealer\'s debit note total');
+const dnRow = { ...rowPaise, voucherNum: '801',
+  debitNote: { amount: 100.10, cgst: 9.01, sgst: 9.01, igst: 0, total: 118 } };  // 118.12 → 118
+const xml6 = generRDPurchaseXML([dnRow], cfg);
+const a6 = billAllocs(xml6);
+const se6 = a6.find(x => /\/SE$/.test(x.name));
+check('SE = nearest rupee of the debit note components (118), not the derived 100',
+      se6 && se6.amount === 118, se6 && `got ${se6.amount}`);
+const p6 = partyAmount(xml6);
+const sum6 = Math.round(a6.reduce((s, x) => s + x.amount, 0) * 100) / 100;
+check('party AMOUNT is unchanged (1050)', p6 === 1050, `got ${p6}`);
+check('allocations still sum to the party AMOUNT', sum6 === p6, `Σallocs ${sum6} vs party ${p6}`);
+const xml6off = generRDPurchaseXML([dnRow], { ...cfg, tally_round_enabled: 'false' });
+const se6off = billAllocs(xml6off).find(x => /\/SE$/.test(x.name));
+check('tally rounding off → SE is the debit note\'s stored total (118)',
+      se6off && se6off.amount === 118, se6off && `got ${se6off.amount}`);
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);
