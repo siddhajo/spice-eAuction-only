@@ -2726,25 +2726,18 @@ function generDebitNoteXML(rows, cfg, opts = {}) {
     const taxPosted    = exempt ? 0 : (isIntra ? r2(cgsttot + sgsttot) : igsttot);
     const componentSum = r2(refundtot + taxPosted);
     const total        = r2(row.total || (refundtot + cgsttot + sgsttot + igsttot));
-    // ROUNDS UP, never to the nearest rupee — the rule the planter (URD) DN
-    // has always followed, now applied to the dealer (RD Service) note too.
-    // A debit note is the house's own service charge, and the fee charged must
-    // not come out below the fee earned.
+    // NEAREST RUPEE (Math.round) for BOTH the dealer (RD Service) and the
+    // planter (URD) note — switched from round-UP on 2026-12-13 so the dealer
+    // voucher agrees with the RD Purchase voucher's SE bill reference (also
+    // r0) and with the printed dealer note. buildDebitNoteIrpJson follows the
+    // same rule, so the e-invoice and this voucher still match.
     //
-    // CEILED FROM THE COMPONENTS, NOT FROM row.total. The stored total has
-    // already been rounded to the NEAREST rupee by debitNoteTotal() when
-    // flag_round is on, so ceiling it again is a no-op — 12674.15 was stored
-    // as 12674 and the paise that decide the direction are only in the
-    // components. (The planter note needs no equivalent change: its stored
-    // total comes from planterDebitNoteTotal(), which already ceils, so
-    // ceiling its components lands on the same rupee.)
-    //
-    // GST stays inside the ceiled base even when `exempt` suppresses the GST
-    // ledgers, which is what the old `r0(total)` did; only the DIRECTION of
-    // the rounding changes here. The Round Off ledger below still reconciles
-    // the posted lines to this total, so the voucher balances either way.
+    // Rounded FROM THE COMPONENTS, not from row.total, so the paise decide the
+    // direction. GST stays inside the rounded base even when `exempt`
+    // suppresses the GST ledgers; the Round Off ledger below reconciles the
+    // posted lines to this total, so the voucher balances either way.
     const grandRaw     = r2(refundtot + cgsttot + sgsttot + igsttot);
-    const totalRound   = tlyrnd ? Math.ceil(grandRaw) : total;
+    const totalRound   = tlyrnd ? r0(grandRaw) : total;
     const rnd          = tlyrnd ? r2(totalRound - componentSum) : 0;
 
     // Voucher number convention (the default, when no prefix/suffix is set):
@@ -3719,17 +3712,12 @@ function buildDebitNoteIrpJson(rows, cfg, opts = {}) {
       TotItemVal: r2(assAmt + cgstAmt + sgstAmt + igstAmt),
     };
 
-    // ---- ValDtls — the invoice value ROUNDS UP from this document's own
-    // components, and RndOffAmt absorbs the paise. Same rule and same base as
-    // generDebitNoteXML, so the registered e-invoice and the Tally voucher
-    // for one note cannot disagree.
-    //
-    // It no longer anchors to `row.total`: that figure is already rounded to
-    // the nearest rupee, so it could pull the e-invoice a rupee BELOW the
-    // voucher. The old out-of-range guard (|rndOff| > 99) went with it —
-    // ceiling the components puts rndOff in [0, 1) by construction.
+    // ---- ValDtls — the invoice value rounds to the NEAREST rupee from this
+    // document's own components, and RndOffAmt absorbs the paise. Same rule
+    // and same base as generDebitNoteXML, so the registered e-invoice and the
+    // Tally voucher for one note cannot disagree. rndOff is in [-0.5, 0.5].
     const baseGrand = r2(assAmt + cgstAmt + sgstAmt + igstAmt);
-    const totInvVal = Math.ceil(baseGrand);
+    const totInvVal = r0(baseGrand);
     const rndOff    = r2(totInvVal - baseGrand);
 
     // Party legal name — prefer the raw dealer name; fall back to the
