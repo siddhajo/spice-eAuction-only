@@ -10518,7 +10518,7 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
   <div style="display:grid;grid-template-columns:1fr 1.5fr 0.6fr;gap:12px">
     <div class="fg" style="margin:0">
       <label>Alternate Phone</label>
-      <input id="ldd-tel" maxlength="100" autocomplete="off" placeholder="9876543210">
+      <input id="ldd-tel" type="tel" inputmode="numeric" maxlength="10" oninput="limitPhoneInput(this)" onpaste="pastePhoneInput(this,event)" autocomplete="off" placeholder="9876543210">
     </div>
     <div class="fg" style="margin:0">
       <label>Alternate CR / GSTIN</label>
@@ -11935,6 +11935,41 @@ function limitPhoneInput(el){
     const pos = Math.min(digitsBefore, digits.length);
     try { el.setSelectionRange(pos, pos); } catch (_) { /* type doesn't support it */ }
   }
+}
+
+// ── Contact validation (phone / email) ─────────────────────────
+// Same rules as the server's contact-validation.js: a phone is EXACTLY 10
+// digits (spaces / hyphens ignored), an email is name@domain.tld. Blank is
+// fine — both are optional. Each returns '' when OK, else the message to show.
+function contactPhoneError(v, label){
+  label = label || 'Phone number';
+  const s = String(v == null ? '' : v).trim().replace(/[\s-]/g, '');
+  if (!s) return '';
+  if (!/^\d+$/.test(s)) return label + ' is incorrect — use digits only (10-digit mobile number).';
+  if (s.length !== 10) return label + ' is incorrect — it must be exactly 10 digits (you entered ' + s.length + ').';
+  return '';
+}
+function contactEmailError(v, label){
+  label = label || 'Email';
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return '';
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s) ? '' : label + ' is incorrect — enter a valid email address (e.g. name@example.com).';
+}
+// Check form fields in order; on the first bad one, tell the operator, focus
+// and select it, and return false so the caller stops the save.
+//   checks: [[elementId, 'phone'|'email', label], ...]
+function contactFieldsOk(checks){
+  for (const [id, kind, label] of checks) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const msg = kind === 'email' ? contactEmailError(el.value, label) : contactPhoneError(el.value, label);
+    if (msg) {
+      alert(msg);
+      try { el.focus(); el.select && el.select(); } catch (_) {}
+      return false;
+    }
+  }
+  return true;
 }
 
 // Strip an Indian country code from a phone number, but only when what is left
@@ -23578,6 +23613,7 @@ const _le = {
   sampleWeight: 0,         // from settings (sample_weight key, defaults to 0)
   defaultGunny: 0,         // from settings (default_gunny_weight) — per-bag empty gunny wt; > 0 enables the gunny-weight entry fields
   defaultLitre: '',        // from settings — pre-fills litre input on each new lot
+  defaultMoisture: '',     // from settings — pre-fills moisture input on each new lot
   showMoisture: false,     // from settings — toggles the moisture column/input
   litreOptions: '',        // from settings — non-blank turns Litre Wt into a dropdown of these values
   moistureOptions: '',     // from settings — non-blank turns Moisture into a dropdown of these values
@@ -23716,6 +23752,7 @@ async function loadLotEntry(){
       // "Weight w/ Gunny" mode where net weight is derived.
       _le.defaultGunny = Number(cfg.default_gunny_weight ?? 0) || 0;
       _le.defaultLitre  = String(cfg.default_litre || '').trim();
+      _le.defaultMoisture = String(cfg.default_moisture || '').trim();
       _le.showMoisture  = String(cfg.show_moisture || 'false') === 'true';
       // Blank = the field stays a typed box (see leApplyChoiceFields).
       _le.litreOptions    = String(cfg.litre_options    || '');
@@ -23734,6 +23771,7 @@ async function loadLotEntry(){
       _le.sampleWeight = 0;
       _le.defaultGunny = 0;
       _le.defaultLitre = '';
+      _le.defaultMoisture = '';
       _le.showMoisture = false;
       _le.litreOptions = '';
       _le.moistureOptions = '';
@@ -23748,6 +23786,12 @@ async function loadLotEntry(){
     if (moistureWrap) moistureWrap.style.display = _le.showMoisture ? '' : 'none';
     // Litre Wt / Moisture become dropdowns when Settings lists their values.
     leApplyChoiceFields();
+    // Default Moisture % — pre-fill an empty box (never over a lot being
+    // edited, which arrives with its own value).
+    {
+      const mEl = document.getElementById('le-moisture');
+      if (mEl && !mEl.value && !_le.editingLotId && _le.defaultMoisture) mEl.value = _le.defaultMoisture;
+    }
     // Show/hide the gunny-weight entry fields based on the configured
     // Default Gunny Weight, and flip Net Weight to computed/readonly.
     leApplyGunnyMode();
@@ -25003,7 +25047,7 @@ async function leSaveLot(){
     document.getElementById('le-gross').value = '';
     document.getElementById('le-sample').value = _le.sampleWeight ? _le.sampleWeight.toFixed(3) : '0.000';
     const moistureEl = document.getElementById('le-moisture');
-    if (moistureEl) moistureEl.value = '';
+    if (moistureEl) moistureEl.value = _le.defaultMoisture || '';
     // Crop Receipt — auto-increment. If the value just saved parses
     // as a number, pre-fill the next field with +1 (zero-padded to
     // the same width to preserve formats like "01208" → "01209").
@@ -25089,7 +25133,7 @@ function leResetForm(){
   document.getElementById('le-grade').value = '1';
   document.getElementById('le-sample').value = _le.sampleWeight ? _le.sampleWeight.toFixed(3) : '0.000';
   const moistureEl = document.getElementById('le-moisture');
-  if (moistureEl) moistureEl.value = '';
+  if (moistureEl) moistureEl.value = _le.defaultMoisture || '';
   // Full Clear → both fields blanked (the crpt auto-increment chain
   // breaks here; the user will type a fresh starting value next).
   const crptEl2 = document.getElementById('le-crpt');
@@ -27630,7 +27674,7 @@ function lePickLot(lotNo, branch) {
     document.getElementById('le-gross').value = '';
     document.getElementById('le-sample').value = _le.sampleWeight ? _le.sampleWeight.toFixed(3) : '0.000';
     const moistureEl = document.getElementById('le-moisture');
-    if (moistureEl) moistureEl.value = '';
+    if (moistureEl) moistureEl.value = _le.defaultMoisture || '';
   }
   // Switch branch dropdown when a chip from a specific branch is
   // clicked while the operator is viewing "All branches". Dispatch
@@ -30419,7 +30463,7 @@ const SET_FIELD_GROUPS = {
   ],
   lot_entry: [
     { title:'Default Weights & Crop', icon:'⚖', hint:'Values pre-filled on a new lot — sample, gunny and litre weights, crop type.',
-      keys:['sample_weight','sample_collection','free_sample','default_gunny_weight','user_gunny_weight','default_litre','default_crop_type'] },
+      keys:['sample_weight','sample_collection','free_sample','default_gunny_weight','user_gunny_weight','default_litre','default_moisture','default_crop_type'] },
     { title:'Lot Entry Screen', icon:'📝', hint:'Which fields and columns the Lot Entry screen shows, on desktop and mobile.',
       keys:['show_moisture','litre_options','moisture_options','show_crop_receipt','crop_receipt_start_no','lot_entry_seller_at_bottom','godown_lot_prefix',
             'mobile_show_sample_field','mobile_show_gross_field','default_auction_id'] },
@@ -31805,8 +31849,13 @@ function _waConsentForm(status, btn, scope){
   const phone = (document.getElementById('wa-cs-phone') || {}).value || '';
   const basis = ((document.getElementById('wa-cs-basis') || {}).value || '').trim();
   const msg = document.getElementById('wa-cs-msg');
-  if (!String(phone).replace(/\D/g, '')) {
+  const _csDigits = String(phone).replace(/\D/g, '');
+  if (!_csDigits) {
     if (msg) msg.textContent = 'Enter the phone number first.';
+    return;
+  }
+  if (_phoneStripCountryCode(_csDigits).length !== 10) {
+    if (msg) msg.textContent = 'Phone number is incorrect — enter a 10-digit mobile number (you entered ' + _csDigits.length + ' digits).';
     return;
   }
   if (status === 'in' && !basis) {
@@ -32474,7 +32523,11 @@ async function saveSettings(){
   // the badge silently failing to update has been a recurring complaint.
   if (s.logo) window._cachedLogoCode = String(s.logo).trim();
 
-  await j('/api/company-settings',{method:'PUT',body:JSON.stringify({settings:s})});
+  // The server rejects a changed phone / email setting that isn't valid
+  // (contact-validation.js) — show its message instead of failing silently.
+  try {
+    await j('/api/company-settings',{method:'PUT',body:JSON.stringify({settings:s})});
+  } catch (e) { showError(e); return; }
   _companyDirty = false;
 
   // Refresh _sdata from the server so any tabs not currently rendered
@@ -33526,6 +33579,7 @@ async function saveTrader(){
   const body={};
   T_FIELDS.forEach(f=>{const el=document.getElementById(T_IDS[f]);body[f]=el?el.value:''});
   if(!body.name){alert('Name is required');return}
+  if(!contactFieldsOk([['t-tel','phone','Phone number']]))return;
   // User ID uniqueness is NOT checked here. The server does it, and it does it
   // atomically — the duplicate SELECT and the INSERT share one turn of its
   // event loop, so two operators saving the same id at the same moment cannot
@@ -34546,6 +34600,7 @@ async function saveBuyer(){
   const id=document.getElementById('b-id').value;
   const body={};B_FIELDS.forEach(f=>{const el=document.getElementById(B_IDS[f]);body[f]=el?el.value:''});
   if(!body.buyer){alert('Buyer code is required');return}
+  if(!contactFieldsOk([['b-tel','phone','Phone number'],['b-email','email','Email']]))return;
   // Hard-block duplicates by buyer code AND short alias — both are
   // expected to be unique even though the schema doesn't enforce it.
   // Edit mode excludes the row itself via id.
@@ -36951,7 +37006,7 @@ async function sendLorryWhatsapp(){
   const showErr=(m)=>{ if(err){err.textContent=m;err.style.display='block';} };
   if(!aid||!type){hideModal('lorry-wa-modal');return}
   const digits=String(document.getElementById('lorry-wa-phone')?.value||'').replace(/\D/g,'');
-  if(digits.length<10){ showErr('Enter a valid phone number (at least 10 digits).'); return; }
+  if(_phoneStripCountryCode(digits).length!==10){ showErr('Phone number is incorrect — enter a 10-digit mobile number (you entered '+digits.length+' digits).'); return; }
   const label=LORRY_LABELS[type]||type;
   const btn=document.getElementById('lorry-wa-send');
   try{
@@ -38257,6 +38312,7 @@ async function _lddSend(body, btn, doneMsg){
 
 async function applyLotDummyDetails(){
   if (!_lddLotIds.length) { toast('No lots selected'); return; }
+  if (!contactFieldsOk([['ldd-tel', 'phone', 'Alternate phone']])) return;
   const body = { ids: _lddLotIds };
   for (const [elId, field] of _lddFields) {
     const v = (document.getElementById(elId)?.value || '').trim();

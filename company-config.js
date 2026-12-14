@@ -791,6 +791,10 @@ const DEFAULTS = [
   { key: 'user_gunny_weight',  value: 'false', category: 'lot_entry', label: 'User-driven Gunny Wt/Bag (mobile)',   type: 'boolean' },
   { key: 'show_moisture',      value: 'false', category: 'lot_entry', label: 'Show Moisture Column',               type: 'boolean' },
   { key: 'default_litre',      value: '',      category: 'lot_entry', label: 'Default Litre Weight',               type: 'text'    },
+  // Pre-fills Moisture % on each new lot (desktop + mobile), like
+  // default_litre. Blank = the box starts empty. Only shows when
+  // show_moisture is on; with moisture_options set it pre-selects that value.
+  { key: 'default_moisture',   value: '',      category: 'lot_entry', label: 'Default Moisture %',                 type: 'text'    },
   // Litre Weight / Moisture as a PICK LIST instead of a free-typed box.
   // Blank (the default) leaves both fields exactly as they were — a typed
   // number — so no existing install changes behaviour on upgrade. Fill one

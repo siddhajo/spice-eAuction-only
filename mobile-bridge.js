@@ -24,6 +24,7 @@
 const path = require('path');
 const express = require('express');
 const crypto = require('crypto');
+const { firstContactError } = require('./contact-validation');
 const fs = require('fs');
 const PDFDocument = require('pdfkit');
 const { formatDateForDisplay } = require('./report-formatters');
@@ -1109,6 +1110,7 @@ function mountMobile(app, deps) {
   //   sampleWeight    ← sample_weight (lot_entry category)
   //   showMoisture    ← show_moisture
   //   defaultLitre    ← default_litre
+  //   defaultMoisture ← default_moisture
   //   litreOptions    ← litre_options    (blank = typed box, else dropdown)
   //   moistureOptions ← moisture_options (blank = typed box, else dropdown)
   //   editEnabled     ← edit_enabled (boolean)
@@ -1223,6 +1225,7 @@ function mountMobile(app, deps) {
       // pre-selects + highlights it in the trade picker. null = none set.
       defaultAuctionId: (parseInt(get('default_auction_id', ''), 10) || null),
       defaultLitre:    get('default_litre', ''),
+      defaultMoisture: get('default_moisture', ''),
       // Pick-list values for the Litre Wt / Moisture fields. Blank = the
       // field stays a typed box (the original behaviour); non-blank turns
       // it into a dropdown on Lot Entry and the Edit Lot sheet. Raw string
@@ -1604,10 +1607,9 @@ function mountMobile(app, deps) {
     if (!t.name || !String(t.name).trim()) {
       return res.status(400).json({ error: 'Seller name is required' });
     }
+    const contactErr = firstContactError(t, { tel: ['phone', 'Phone number'], whatsapp: ['phone', 'WhatsApp number'], email: ['email', 'Email'] });
+    if (contactErr) return res.status(400).json({ error: contactErr });
     const emailClean = (t.email || '').toString().trim();
-    if (emailClean && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
-      return res.status(400).json({ error: 'Invalid email format' });
-    }
     const db = getDb();
     const nameTrim = String(t.name).trim().toUpperCase();
     const crTrim   = String(t.cr  || '').trim();
@@ -1697,10 +1699,11 @@ function mountMobile(app, deps) {
     const trader = db.get('SELECT * FROM traders WHERE id = ?', [id]);
     if (!trader) return res.status(404).json({ error: 'Seller not found' });
     const t = normalizeTrader(req.body || {});
+    // Only NEW or CHANGED values are checked, so a seller whose stored phone
+    // pre-dates this rule can still be saved by callers that resend the row.
+    const contactErr = firstContactError(t, { tel: ['phone', 'Phone number'], whatsapp: ['phone', 'WhatsApp number'], email: ['email', 'Email'] }, trader);
+    if (contactErr) return res.status(400).json({ error: contactErr });
     const emailClean = t.email != null ? String(t.email).trim() : null;
-    if (emailClean && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
-      return res.status(400).json({ error: 'Invalid email format' });
-    }
     // Only USER ID is enforced unique. GSTIN (cr) and PAN are intentionally
     // NOT unique here: the same GSTIN/PAN legitimately recurs across seller
     // rows (e.g. the shared "CR." placeholder, or a pooler split into several

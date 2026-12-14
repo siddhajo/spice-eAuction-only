@@ -16,6 +16,7 @@ const { initDb, getDb, DB_PATH, replaceFromBuffer } = require('./db');
 const { initCompanySettings, CATEGORIES, getSetting, getSettingBool, getAllSettings, updateSettings, getSettingHistory, getSettingsFlat, getGSTRates,
         SCREEN_FLAGS, SCREEN_FLAG_KEYS, screenFlagDefault } = require('./company-config');
 const grade2Alerts = require('./grade2-alerts');
+const { firstContactError, phoneError } = require('./contact-validation');
 const { calculateLot, buildSalesInvoice, buildPurchaseInvoice, buildAgriBill, buildDebitNote, debitNoteTotal, planterDebitNoteTotal, listAgriSellers, getPaymentSummary, getBankPaymentData, getTDSReturnData, getSalesJournal, getSalesJournalSummary, getPurchaseJournal, getDeliveryChalanRegister, gstinStateCode, deriveSaleType, isDealerSeller, dealerSql, hasValidGstinSql, tdsByLot, pinAuctionRates, effectiveGradeCrSql, dummyPlanterCrSql, hasDummySellerSql, lotGradeLabelSql, hydrateAltCodes } = require('./calculations');
 const { generatePurchaseInvoicePDF, generateCropReceiptPDF, generateAgriBillPDF, generateSalesInvoicePDF, generateSalesInvoicesBatchPDF, generatePurchaseInvoicesBatchPDF, generateAgriBillsBatchPDF, generateCommissionBoSBatchPDF, effectiveCompany } = require('./invoice-pdf');
 // Faint company-logo watermark shared by BOTH PDF engines — the debit notes
@@ -2730,9 +2731,30 @@ app.delete('/api/me/sessions/:tokenSuffix', requireView, (req, res) => {
 app.get('/api/company-settings', requireViewOrLotEntry, (req, res) => {
   res.json({ categories: CATEGORIES, settings: getAllSettings(getDb()) });
 });
+// Contact settings validated on save. Only keys whose value CHANGES are
+// checked — the Settings screen re-sends every key on each save, and an old
+// value must not block saving an unrelated setting.
+const CONTACT_SETTING_FIELDS = {
+  kl_phone:    ['phone',  'Kerala address phone'],
+  tn_phone:    ['phone',  'Tamil Nadu address phone'],
+  app_contact: ['phones', 'Screensaver support number'],
+  kl_email:    ['email',  'Kerala address email'],
+  tn_email:    ['email',  'Tamil Nadu address email'],
+  app_email:   ['email',  'Screensaver support email'],
+};
 app.put('/api/company-settings', requireSettingsWrite, (req, res) => {
   const db = getDb();
   const incoming = req.body.settings || {};
+  {
+    const cur = {};
+    for (const k of Object.keys(CONTACT_SETTING_FIELDS)) {
+      if (incoming[k] === undefined) continue;
+      const row = db.get('SELECT value FROM company_settings WHERE key = ?', [k]);
+      cur[k] = row ? row.value : '';
+    }
+    const contactErr = firstContactError(incoming, CONTACT_SETTING_FIELDS, cur);
+    if (contactErr) return res.status(400).json({ error: contactErr });
+  }
   // Snapshot the current values of the keys being written so the app activity
   // log can record a field-level A→B diff (settings has its own key-value
   // table, so the generic mutation middleware can't diff it).
@@ -6288,6 +6310,8 @@ app.get('/api/buyers', requireView, (req, res) => {
 });
 app.post('/api/buyers', requireBuyerWrite, (req, res) => {
   const b = normalizeBuyer(req.body);
+  const contactErr = firstContactError(b, { tel: ['phone', 'Phone number'], email: ['email', 'Email'] });
+  if (contactErr) return res.status(400).json({ error: contactErr });
   const db = getDb();
   // Hard-block duplicate buyers by Buyer Code (`buyer`) and Short Alias
   // (`code`). Schema doesn't enforce uniqueness but the UIs expect both
@@ -6320,6 +6344,12 @@ app.post('/api/buyers', requireBuyerWrite, (req, res) => {
 app.put('/api/buyers/:id', requireBuyerWrite, (req, res) => {
   const b = normalizeBuyer(req.body);
   const db = getDb();
+  // Only NEW or CHANGED values are checked (see contact-validation.js).
+  {
+    const cur = db.get('SELECT tel, email FROM buyers WHERE id = ?', [req.params.id]);
+    const contactErr = firstContactError(b, { tel: ['phone', 'Phone number'], email: ['email', 'Email'] }, cur || {});
+    if (contactErr) return res.status(400).json({ error: contactErr });
+  }
   // Same uniqueness guards as POST, with the row's own id excluded so
   // re-saving an unchanged buyer still works.
   const _buyerChk = String(b.buyer || '').trim();
@@ -10920,6 +10950,10 @@ app.post('/api/lots/dummy-details/bulk', requireLotWrite, (req, res) => {
   const ids = Array.isArray(req.body.ids) ? req.body.ids.map(x => parseInt(x, 10)).filter(Number.isFinite) : [];
   if (!ids.length) return res.status(400).json({ error: 'No lot ids provided' });
   const clearAll = req.body.clear === true || String(req.body.clear) === 'true';
+  if (!clearAll && req.body.dummy_tel != null) {
+    const telErr = phoneError(req.body.dummy_tel, 'Alternate phone');
+    if (telErr) return res.status(400).json({ error: telErr });
+  }
   const sets = [], vals = [], applied = {};
   for (const f of DUMMY_IDENTITY_FIELDS) {
     if (clearAll) {
