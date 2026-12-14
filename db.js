@@ -1957,8 +1957,7 @@ async function initDb() {
 
   // One-time data fix: DEALER debit-note totals stored to the PAISE on an
   // install that issues documents in whole rupees (`flag_round`). Planter DNs
-  // are NOT in here — they round UP unconditionally and get their own heal
-  // immediately below.
+  // are NOT in here — they round unconditionally (planterDebitNoteTotal).
   //
   // Every DN renderer derives its "Round Off" row as
   // `total − (amount + cgst + sgst + igst)`, so a total stored to the paise
@@ -1997,38 +1996,11 @@ async function initDb() {
     }
   } catch (_) { /* table may not exist on a fresh DB — ignore */ }
 
-  // One-time data fix: PLANTER debit-note totals that were issued to the
-  // nearest rupee (or to the paise) before the round-UP rule.
-  //
-  // The planter DN is now always ceil'd to the next whole rupee — see
-  // calculations.js → planterDebitNoteTotal for why that document alone does
-  // not follow `flag_round`. This heals the rows written under the old rule so
-  // the register, the CSV, the Tally export and the printed note all show the
-  // same Grand Total, which every renderer derives as
-  // `total − (amount + cgst + sgst + igst)`.
-  //
-  // Runs regardless of flag_round (ceil is unconditional now), and only on
-  // rows whose stored total is STILL exactly what the old rule produced —
-  // either the paise-exact sum or that sum rounded to nearest. Anything
-  // hand-adjusted away from both is left alone. Idempotent: once a row holds
-  // the ceil, neither test matches it again.
-  try {
-    const SUM = `(COALESCE(amount,0) + COALESCE(cgst,0) + COALESCE(sgst,0) + COALESCE(igst,0))`;
-    const fix = wrapped.run(
-      `UPDATE debit_notes_planter
-          SET total = CAST((CAST(ROUND(${SUM}, 2) AS INTEGER)
-                            + CASE WHEN ROUND(${SUM}, 2) > CAST(ROUND(${SUM}, 2) AS INTEGER)
-                                   THEN 1 ELSE 0 END) AS REAL)
-        WHERE (ABS(COALESCE(total,0) - ROUND(${SUM}, 2)) < 0.005
-               OR ABS(COALESCE(total,0) - ROUND(${SUM})) < 0.005)
-          AND ROUND(${SUM}, 2) > CAST(ROUND(${SUM}, 2) AS INTEGER)
-          AND ABS(COALESCE(total,0)
-                  - (CAST(ROUND(${SUM}, 2) AS INTEGER) + 1)) >= 0.005`
-    );
-    if (fix && fix.changes > 0) {
-      console.log(`Migration: rounded ${fix.changes} planter debit-note total(s) UP to the next rupee`);
-    }
-  } catch (_) { /* table may not exist on a fresh DB — ignore */ }
+  // (REMOVED 2026-12-14: a startup backfill that lifted planter debit-note
+  // totals UP to the next rupee. Planter notes now round to the NEAREST rupee
+  // — calculations.js → planterDebitNoteTotal — and that backfill ran on every
+  // startup, so it would have re-ceiled each newly generated note. Notes it
+  // already lifted keep the total they were issued with.)
 
   // One-time data fix: legacy ASP-only lots (where invo==asp_invo) had their
   // `sale` field set during the old ASP-generation logic. The current logic

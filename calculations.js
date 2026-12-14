@@ -2460,28 +2460,25 @@ function debitNoteTotal(amount, cgst, sgst, igst, cfg) {
 }
 
 /**
- * Planter debit-note grand total — ALWAYS rounded UP to the next whole rupee.
+ * Planter debit-note grand total — ALWAYS rounded to the NEAREST whole rupee.
  *
- * The planter DN is the auctioneer's own service charge (commission +
- * handling + GST) billed back to an unregistered planter, and the house
- * issues it in whole rupees that never round DOWN: the fee charged must not
- * come out below the fee earned. So this does not consult `flag_round` the
- * way debitNoteTotal() does — ceil is the rule for this one document, on
- * every install, and the switch stays the dealer DN's and the invoices'.
+ * Rounded UP (ceil) from 2026-10-01 until 2026-12-14; switched to nearest so
+ * every debit note — dealer and planter, printed, stored, Tally XML and
+ * e-invoice — follows one rule. It still does not consult `flag_round`: the
+ * planter note is always issued in whole rupees.
  *
- * Same shape and the same contract as debitNoteTotal otherwise: the ISSUED
- * total is what gets stored, because every DN renderer derives its "Round
- * Off" row as `total − (amount + cgst + sgst + igst)`. An exact rupee
- * ceils to itself, so Round Off stays 0.00 where there were no paise.
+ * Same contract as debitNoteTotal(): the ISSUED total is what gets stored,
+ * because every DN renderer derives its "Round Off" row as
+ * `total − (amount + cgst + sgst + igst)`.
  *
- * Returns { preRound, total, roundOff } — roundOff is always >= 0 here.
+ * Returns { preRound, total, roundOff } — roundOff is in [-0.50, +0.50).
  */
 function planterDebitNoteTotal(amount, cgst, sgst, igst) {
   const preRound = Math.round(
     (Number(amount || 0) + Number(cgst || 0) + Number(sgst || 0) + Number(igst || 0)) * 100) / 100;
-  // Ceil the PAISE-ROUNDED sum, not the raw float: 1234.9999999 from binary
-  // drift is 1235.00 to the paise and must stay 1235, not climb to 1236.
-  const total = Math.ceil(preRound);
+  // Round the PAISE-ROUNDED sum, not the raw float, so binary drift can't
+  // tip a value across the .50 boundary.
+  const total = Math.round(preRound);
   return { preRound, total, roundOff: Math.round((total - preRound) * 100) / 100 };
 }
 

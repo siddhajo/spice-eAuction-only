@@ -19041,7 +19041,7 @@ app.post('/api/debit-notes-planter/generate', requireInvoiceWrite, requireDebitN
     const half = Math.round(dnAmount * (dnGstRate / 2) / 100 * 100) / 100;
     cgst = half; sgst = half;
   }
-  // Planter DNs round UP to the next rupee, always — see planterDebitNoteTotal.
+  // Planter DNs round to the nearest rupee, always — see planterDebitNoteTotal.
   const { total } = planterDebitNoteTotal(dnAmount, cgst, sgst, igst);
 
   // DN date = trade.date (same day as the auction / bill of supply).
@@ -19158,7 +19158,7 @@ app.post('/api/debit-notes-planter/generate-bulk', requireInvoiceWrite, requireD
         const half = Math.round(dnAmount * (dnGstRateL / 2) / 100 * 100) / 100;
         cgst = half; sgst = half;
       }
-      // Planter DNs round UP — see planterDebitNoteTotal.
+      // Planter DNs round to the nearest rupee — see planterDebitNoteTotal.
       const { total } = planterDebitNoteTotal(dnAmount, cgst, sgst, igst);
       db.run(
         `INSERT INTO debit_notes_planter (ano,date,state,name,note_no,amount,cgst,sgst,igst,total,trader_id,lot_no,lot_id)
@@ -19238,7 +19238,7 @@ app.post('/api/debit-notes-planter/generate-bulk', requireInvoiceWrite, requireD
       const half = Math.round(dnAmount * (dnGstRate / 2) / 100 * 100) / 100;
       cgst = half; sgst = half;
     }
-    // Planter DNs round UP — see planterDebitNoteTotal.
+    // Planter DNs round to the nearest rupee — see planterDebitNoteTotal.
     const { total } = planterDebitNoteTotal(dnAmount, cgst, sgst, igst);
 
     db.run(
