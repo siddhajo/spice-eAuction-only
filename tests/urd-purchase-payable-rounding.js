@@ -81,5 +81,50 @@ check('default (blank) → "14/201/2026-27" (unchanged)', uNo === '14/201/2026-2
 const uA = (billAllocs(generURDPurchaseXML([row(125)], { ...cfg, tally_purchase_bill_ref_prefix: 'A' })).find(x => x.name.includes('/201/')) || {}).name;
 check('prefix "A" → "A14/201/2026-27"', uA === 'A14/201/2026-27', `got ${uA}`);
 
+// ── [5] With the planter's debit note, SE IS the note's figure ──
+// Goods 1000.40 → party 1000; payable 125 → derived SE 875. The note is
+// 741.82 + 66.76 + 66.76 = 875.34 → 875 … make it 875.60 → 876 so the gap
+// (₹1) shows: SE must read 876, the party becomes 125 + 876 = 1001, and the
+// Round Off ledger takes 1001 − 1000.40 = 0.60.
+console.log('\n[5] SE ref = the planter\'s debit note total; Round Off takes the gap');
+function roundOff(xml) {
+  const i = xml.indexOf('<LEDGERNAME>Round Off</LEDGERNAME>');
+  if (i < 0) return 0;
+  return Number(/<AMOUNT>(-?[\d.]+)<\/AMOUNT>/.exec(xml.slice(i))[1]);
+}
+const dnRow = { ...row(125), amounttot: 1000.40,
+  lots: [{ ...row(125).lots[0], amount: 1000.40, bilamt: 1000.40 }],
+  debitNotes: [{ amount: 742.00, cgst: 66.80, sgst: 66.80, igst: 0, total: 876 }] };   // 875.60 → 876
+const x5 = generURDPurchaseXML([dnRow], cfg);
+const a5 = billAllocs(x5);
+const se5 = a5.find(a => a.name === '799/26-27');
+check('SE ref carries the debit note figure 876 (not the derived 875)', se5 && se5.amount === 876, JSON.stringify(a5));
+check('lot payable untouched (125)', (a5.find(a => a.name.includes('/201/')) || {}).amount === 125, JSON.stringify(a5));
+const p5 = partyAmount(x5);
+check('party AMOUNT = Σ payables + note = 1001', p5 === 1001, `got ${p5}`);
+check('Σ allocations === party AMOUNT', Math.round(a5.reduce((s, a) => s + a.amount, 0) * 100) / 100 === p5);
+check('Round Off ledger balances the voucher (−0.60 against 1000.40 of goods)',
+      Math.abs(p5 + roundOff(x5) - 1000.40) < 0.005, `party ${p5}, round off ${roundOff(x5)}`);
+
+// Two lot-wise notes: each rounds on its own, as its own Tally voucher does.
+const two = { ...dnRow, debitNotes: [
+  { amount: 400.20, cgst: 36.02, sgst: 36.02, igst: 0, total: 472 },    // 472.24 → 472
+  { amount: 341.80, cgst: 30.76, sgst: 30.76, igst: 0, total: 403 } ] }; // 403.32 → 403
+const se2 = billAllocs(generURDPurchaseXML([two], cfg)).find(a => a.name === '799/26-27');
+check('two lot-wise notes → SE = 472 + 403 = 875 (each note rounded separately)', se2 && se2.amount === 875, JSON.stringify(se2));
+
+// Tally rounding off: the stored note total still goes in, and Round Off
+// still posts so the voucher balances.
+const xOff = generURDPurchaseXML([dnRow], { ...cfg, tally_round_enabled: 'false' });
+const pOff = partyAmount(xOff);
+check('rounding off → SE is the stored note total (876) and the voucher still balances',
+      (billAllocs(xOff).find(a => a.name === '799/26-27') || {}).amount === 876
+      && Math.abs(pOff + roundOff(xOff) - 1000.40) < 0.005, `party ${pOff}, ro ${roundOff(xOff)}`);
+
+// No note → unchanged behaviour.
+const xNo = generURDPurchaseXML([{ ...dnRow, debitNotes: null }], cfg);
+check('no debit note → derived SE, party stays the rounded goods (1000)',
+      partyAmount(xNo) === 1000 && (billAllocs(xNo).find(a => a.name === '799/26-27') || {}).amount === 875);
+
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);

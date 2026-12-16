@@ -2350,10 +2350,11 @@ function generURDPurchaseXML(rows, cfg, opts = {}) {
     // commission income is booked on the planter Debit Note). Sample Refund to
     // Planter still posts as its own debit ledger so the voucher balances.
     const grossGoods = r2(amounttot + refundtot);
-    const partyAmt   = r2(tlyrnd ? r0(grossGoods) : grossGoods);
+    // `let`: re-derived below when the planter's debit note fixes the SE ref.
+    let partyAmt     = r2(tlyrnd ? r0(grossGoods) : grossGoods);
     // Round-off delta (party rounded vs exact goods); balanced by the Round
     // Off ledger emitted below.
-    const rnd        = tlyrnd ? r2(partyAmt - grossGoods) : 0;
+    let rnd          = tlyrnd ? r2(partyAmt - grossGoods) : 0;
     // URD voucher number = {invno}/{season-short}{tail} — "799/26-27", or
     // "799/26-27/URD" once the URD Purchase Ref Tail setting is filled in.
     // Blanked when `manualVchNo` is on — only <VOUCHERNUMBER> and
@@ -2419,7 +2420,30 @@ function generURDPurchaseXML(rows, cfg, opts = {}) {
     // party AMOUNT (this also absorbs any round-off delta).
     // Shares `refTail` with the voucher number above — the Agst Ref has to
     // spell the bill the same way or Tally ages it as a new one.
-    const urdRefAmt = r2(partyAmt - lotPayableSum);
+    //
+    // When the planter's debit note(s) for these lots exist, the SE ref IS
+    // the debit note figure (since 2026-12-16) — the note is the document
+    // that is printed and e-invoiced, and its Tally voucher settles this ref,
+    // so the two must carry the same rupee amount. Each note is taken at the
+    // nearest rupee of its own components, exactly as generDebitNoteXML
+    // posts it (or its stored total when Tally rounding is off). The derived
+    // figure above differs from it by ±₹1 on about a quarter of vouchers
+    // (per-lot payable rounding), and the URD voucher has no GST ref to
+    // absorb that, so the party AMOUNT becomes Σ lot payables + the note
+    // and the Round Off ledger takes the gap against the goods. The
+    // planter's ledger then nets to exactly what was paid once the note
+    // posts. No note yet → the derived figure, as before.
+    const dns = Array.isArray(row.debitNotes) && row.debitNotes.length ? row.debitNotes : null;
+    let urdRefAmt;
+    if (dns) {
+      urdRefAmt = r2(dns.reduce((sum, d) => sum + (tlyrnd
+        ? r0(r2(Number(d.amount || 0) + Number(d.cgst || 0) + Number(d.sgst || 0) + Number(d.igst || 0)))
+        : r2(Number(d.total || 0))), 0));
+      partyAmt = r2(lotPayableSum + urdRefAmt);
+      rnd      = r2(partyAmt - grossGoods);
+    } else {
+      urdRefAmt = r2(partyAmt - lotPayableSum);
+    }
     const urdAlloc  = urdRefAmt !== 0 ? `
 <BILLALLOCATIONS.LIST>
 <NAME>${xe(refTail(`${taxNm}/${seasonShort}`))}</NAME>
@@ -2599,7 +2623,9 @@ ${TAGS.DEEMNO}
 <AMOUNT>${partyAmt}</AMOUNT>${billAlloc}${urdAlloc}
 </LEDGERENTRIES.LIST>`;
 
-    if (tlyrnd && Math.abs(rnd) > 0.001) {
+    // `rnd` is only non-zero with Tally rounding off when a debit note set
+    // the SE ref — it must still post, or the voucher would not balance.
+    if (Math.abs(rnd) > 0.001) {
       xml += `
 <LEDGERENTRIES.LIST>
 <LEDGERNAME>${xe(Round_LDR)}</LEDGERNAME>
@@ -4247,6 +4273,42 @@ function buildURDPurchaseRows(db, auctionId, cfg) {
   // line_items snapshot when present, and drop any voucher left empty.
   const usedLots = new Set();
 
+  // The planter's debit note(s) for each bill's lots — they fix the URD
+  // voucher's SE ref (see generURDPurchaseXML), the same way the dealer's
+  // note fixes the RD Purchase SE. Matched to the planter by trader_id,
+  // falling back to the name for rows that pre-date the FK (namesakes are
+  // separate parties — never match across two trader_ids).
+  //   • Lot-wise notes (lot_no set): the bill takes the notes on ITS lots,
+  //     and only when every lot has one — a partial set would understate SE.
+  //   • A seller-wise note (lot_no blank) covers the planter's whole trade,
+  //     so it is used only when the planter has a single bill in the trade.
+  // Anything else → no notes, and the voucher keeps the derived SE.
+  const _aucU = db.prepare('SELECT ano FROM auctions WHERE id = ?').get(auctionId);
+  const _pdns = _aucU ? db.prepare(
+    `SELECT trader_id, name, lot_no, amount, cgst, sgst, igst, total
+       FROM debit_notes_planter WHERE TRIM(ano) = TRIM(?) ORDER BY id`
+  ).all(_aucU.ano) : [];
+  const _nmU = (v) => String(v || '').trim().toUpperCase();
+  const _samePlanter = (d, b) => (d.trader_id != null && b.trader_id != null)
+    ? Number(d.trader_id) === Number(b.trader_id)
+    : _nmU(d.name) === _nmU(b.name);
+  const _billCount = {};
+  for (const b of raw) _billCount[_nmU(b.name)] = (_billCount[_nmU(b.name)] || 0) + 1;
+  const _notesFor = (b, lots) => {
+    const mine = _pdns.filter(d => _samePlanter(d, b));
+    if (!mine.length || !lots.length) return null;
+    const lotNos = new Set(lots.map(l => String(l.lot).trim()));
+    const lotwise = mine.filter(d => String(d.lot_no || '').trim() && lotNos.has(String(d.lot_no).trim()));
+    const pick = lotwise.length
+      ? (new Set(lotwise.map(d => String(d.lot_no).trim())).size === lotNos.size ? lotwise : null)
+      : (_billCount[_nmU(b.name)] === 1 ? mine.filter(d => !String(d.lot_no || '').trim()) : null);
+    if (!pick || !pick.length) return null;
+    return pick.map(d => ({
+      amount: Number(d.amount || 0), cgst: Number(d.cgst || 0),
+      sgst: Number(d.sgst || 0), igst: Number(d.igst || 0), total: Number(d.total || 0),
+    }));
+  };
+
   const result = raw.map((b) => {
     // Lot numbers this bill actually covers, from its stored snapshot.
     // When present it keeps the bill on its own lots even if a homonym
@@ -4327,6 +4389,9 @@ function buildURDPurchaseRows(db, auctionId, cfg) {
       // voucher reads the same as the printed bill of supply / commission bill.
       // Blank prefix (the default) → the bare stored number, unchanged.
       voucherNum: formatBillOfSupplyNo(cfg, b.bil, { ano: b.ano }),
+      // This planter's debit note(s) for these lots (null when none raised
+      // yet) — they become the SE ref.
+      debitNotes: _notesFor(b, lots),
     };
   }).filter(v => v.lots.length > 0); // duplicate bills net to zero lots → omit
 
