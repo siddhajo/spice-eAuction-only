@@ -9894,7 +9894,7 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
   <h2 id="trader-modal-title">Add Seller</h2>
   <input type="hidden" id="t-id">
   <div class="sgrid">
-    <div class="fg"><label>Name *</label><input id="t-name"></div>
+    <div class="fg"><label>Name *</label><input id="t-name" oninput="syncBankHolderFromName()"></div>
     <div class="fg"><label>Phone</label><input id="t-tel" type="tel" inputmode="numeric" maxlength="10" oninput="limitPhoneInput(this)" onpaste="pastePhoneInput(this,event)" placeholder="10-digit mobile"></div>
     <div class="fg"><label>CR / GSTIN</label><div style="display:flex;gap:6px"><input id="t-cr" style="flex:1"><button class="btn btn-a" type="button" onclick="gstLookup('t')" style="white-space:nowrap;padding:6px 10px">Fetch from GST</button></div></div>
     <div class="fg"><label>PAN</label><input id="t-pan" onblur="tCheckPanDup()"><div id="t-pan-warn" style="display:none"></div></div>
@@ -25335,6 +25335,7 @@ function leOpenNewSellerModal(prefilledName){
   if (q) {
     const el = document.getElementById(/^\d{4,}$/.test(q) ? 't-tel' : 't-name');
     if (el) el.value = /^\d{4,}$/.test(q) ? q : q.toUpperCase();
+    syncBankHolderFromName();
   }
   // Tells saveTrader() to hand the new seller straight back to the lot form
   // instead of leaving the operator to search for what they just created.
@@ -33435,7 +33436,7 @@ function appendBankRow(b){
       <input type="hidden" class="bank-branch" value="${esc(b.branch||'')}">
     </div>
     <div class="fg" style="margin:0"><label>Account No</label><input class="bank-acctnum" value="${esc(b.acctnum||'')}" autocapitalize="characters" oninput="sanitizeAcctInput(this)"></div>
-    <div class="fg" style="margin:0"><label>Holder Name</label><input class="bank-holder" value="${esc(b.holder_name||'')}"></div>
+    <div class="fg" style="margin:0"><label>Holder Name</label><input class="bank-holder" value="${esc(b.holder_name||'')}" oninput="onBankHolderInput(this)"></div>
     <div class="fg" style="margin:0"><label>Account Type</label>
       <select class="bank-acct-type">
         <option value="" ${!b.account_type?'selected':''}>—</option>
@@ -33456,7 +33457,34 @@ function appendBankRow(b){
     <button type="button" class="btn btn-o" onclick="removeBankRow(this)" title="Remove this bank" style="justify-self:end;align-self:end;padding:6px 16px;height:38px;font-size:13px">✕ Remove</button>
   `;
   c.appendChild(row);
+  // Holder Name follows the seller's Name until the operator types their own
+  // (see syncBankHolderFromName). A new blank row starts on the current name;
+  // a stored holder that differs from the name is the operator's and stays.
+  const holder = row.querySelector('.bank-holder');
+  const curName = _sellerNameForHolder();
+  if (!holder.value.trim()) { if (!b.acctnum && !b.ifsc) holder.value = curName; }
+  else if (holder.value.trim().toUpperCase() !== curName) holder.dataset.manual = '1';
   ensureOneDefaultBank();
+}
+
+// Bank Holder Name mirrors the seller Name (Add AND Edit Seller): typing in
+// Name copies it into every holder box the operator has not typed in
+// themselves. It never runs the other way — editing a Holder Name leaves Name
+// alone, and marks that box as the operator's so later Name edits skip it.
+// Clearing a holder box hands it back to the Name. Uppercased here because
+// the modal's uppercase-on-type listener runs AFTER this inline handler.
+function _sellerNameForHolder(){
+  const n = document.getElementById('t-name');
+  return n ? n.value.trim().toUpperCase() : '';
+}
+function syncBankHolderFromName(){
+  const name = _sellerNameForHolder();
+  document.querySelectorAll('#t-banks-container .bank-holder').forEach(h => {
+    if (h.dataset.manual !== '1') h.value = name;
+  });
+}
+function onBankHolderInput(el){
+  if (el.value.trim()) el.dataset.manual = '1'; else delete el.dataset.manual;
 }
 
 // Removing a row can take the checked default with it, leaving the seller with
@@ -34247,6 +34275,7 @@ async function gstLookup(prefix){
       // Live lookup extras
       if(d.source==='live'){
         set('t-name', d.tradeName || d.name);
+        syncBankHolderFromName();
         set('t-padd', d.address);
         set('t-ppla', d.place);
         set('t-pin', d.pin);

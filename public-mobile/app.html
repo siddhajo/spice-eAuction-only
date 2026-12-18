@@ -844,7 +844,7 @@ select:focus{border-color:var(--green)}
          opens with, in the same order (NAME, PHONE, CR / GSTIN, PAN,
          AADHAR / SBL). Everything else lives behind "More details"; the
          section auto-opens if a field inside it needs attention. -->
-    <div class="lb" style="margin-top:0">NAME *</div><input type="text" id="ns-name" autocapitalize="characters" autocomplete="off" name="ns-name">
+    <div class="lb" style="margin-top:0">NAME *</div><input type="text" id="ns-name" autocapitalize="characters" autocomplete="off" name="ns-name" oninput="nsSyncHolderFromName()">
     <div class="lb">PHONE</div><input type="tel" id="ns-tel" inputmode="numeric" autocomplete="off" name="ns-tel" maxlength="10" placeholder="10-digit mobile" onpaste="pastePhoneInput(this,event)" oninput="limitPhoneInput(this);if(document.getElementById('ns-wa-same').checked)document.getElementById('ns-whatsapp').value=this.value">
     <div class="lb">CR / GSTIN</div><input type="text" id="ns-cr" autocomplete="off" name="ns-cr">
     <div class="lb">PAN</div><input type="text" id="ns-pan" autocapitalize="characters" autocomplete="off" name="ns-pan">
@@ -2172,7 +2172,7 @@ function nsAddBankRow(){
     +'<div class="lb">BANK NAME</div><input type="text" class="ns-bk-name" autocomplete="off">'
     +'<div class="lb">ACCOUNT NO</div>'
     +'<input type="text" class="ns-bk-acct" autocomplete="off" autocapitalize="characters" maxlength="18" oninput="sanitizeAcct(this)">'
-    +'<div class="lb">HOLDER NAME</div><input type="text" class="ns-bk-holder" autocomplete="off">'
+    +'<div class="lb">HOLDER NAME</div><input type="text" class="ns-bk-holder" autocomplete="off" oninput="nsOnHolderInput(this)">'
     // Same Savings/Current choice the lot-entry and edit-bank sheets offer —
     // without it a seller registered from the phone reached the bank payment
     // file with a blank BENEFICIARY ACCOUNT TYPE column.
@@ -2187,8 +2187,23 @@ function nsAddBankRow(){
     +'<span class="lb" style="margin:0">DEFAULT — PAY TO THIS ACCOUNT</span>'
     +'</label>';
   host.appendChild(row);
+  // A new row starts on the seller's current Name (see nsSyncHolderFromName).
+  row.querySelector('.ns-bk-holder').value=nsNameForHolder();
   nsEnsureOneDefault();
 }
+// Bank HOLDER NAME follows the seller NAME — same rule as the desktop seller
+// form's syncBankHolderFromName(): typing in NAME fills every holder box the
+// operator has not typed in; typing in a holder box never touches NAME and
+// takes that box off the follow list (clearing it puts it back). Uppercased
+// here because wireSellerUppercase()'s listener runs after this handler.
+function nsNameForHolder(){var n=document.getElementById('ns-name');return n?n.value.trim().toUpperCase():''}
+function nsSyncHolderFromName(){
+  var name=nsNameForHolder();
+  document.querySelectorAll('#ns-bank-rows .ns-bk-holder').forEach(function(h){
+    if(h.dataset.manual!=='1') h.value=name;
+  });
+}
+function nsOnHolderInput(el){if(el.value.trim())el.dataset.manual='1';else delete el.dataset.manual}
 function nsRemoveBankRow(btn){
   var row=btn.closest('.ns-bank-row');
   if(row) row.remove();
