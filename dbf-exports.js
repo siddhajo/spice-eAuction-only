@@ -165,13 +165,23 @@ async function exportLotsDbf(db, filters = {}) {
     { name: 'IGST',     type: 'N', size: 12, decimalPlaces: 2 },
     { name: 'ADVANCE',  type: 'N', size: 14, decimalPlaces: 2 },
     { name: 'BALANCE',  type: 'N', size: 14, decimalPlaces: 2 },
+    // Appended 2026-12-18 — stored on the lot but never exported. Kept AFTER
+    // the CPA1 columns so a FoxPro reader keyed on the old layout is
+    // undisturbed.
+    { name: 'GROSS_WT', type: 'N', size: 12, decimalPlaces: 3 },
+    { name: 'SAMPLE_WT',type: 'N', size: 10, decimalPlaces: 3 },
+    { name: 'MOISTURE', type: 'C', size: 10 },
+    { name: 'GUNNY',    type: 'N', size: 10, decimalPlaces: 3 },
+    { name: 'REFUND',   type: 'N', size: 12, decimalPlaces: 2 },
+    { name: 'SERTAX',   type: 'N', size: 12, decimalPlaces: 2 },
+    { name: 'BILAMT',   type: 'N', size: 14, decimalPlaces: 2 },
   ];
 
   const records = rows.map(r => ({
     ANO: fit(r.trade_no, 10),
     DATE: fmtDate(r.trade_date),
     LOT: fit(r.lot_no, 10),
-    CROP: '',
+    CROP: fit(r.crop, 10),
     GRADE: fit(r.grade, 10),
     CRPT: fit(r.crpt, 10),
     BR: fit(r.branch, 30),
@@ -205,6 +215,13 @@ async function exportLotsDbf(db, filters = {}) {
     IGST: num(r.igst, 2),
     ADVANCE: num(r.advance, 2),
     BALANCE: num(r.balance, 2),
+    GROSS_WT: num(r.gross_wt, 3),
+    SAMPLE_WT: num(r.sample_wt, 3),
+    MOISTURE: fit(r.moisture, 10),
+    GUNNY: num(r.gunny, 3),
+    REFUND: num(r.refund, 2),
+    SERTAX: num(r.sertax, 2),
+    BILAMT: num(r.bilamt, 2),
   }));
 
   return emit(filters.format, 'CPA1', fields, records);
@@ -241,6 +258,12 @@ async function exportInvoicesDbf(db, filters = {}) {
     { name: 'TCS',     type: 'N', size: 12, decimalPlaces: 2 },
     { name: 'RUND',    type: 'N', size: 8, decimalPlaces: 2 },
     { name: 'TOT',     type: 'N', size: 14, decimalPlaces: 2 },
+    // Appended 2026-12-18 — printed on the invoice, missing from the file.
+    { name: 'ADDL_NAME', type: 'C', size: 40 },
+    { name: 'ADDL_CHG',  type: 'N', size: 12, decimalPlaces: 2 },
+    { name: 'NO_TI',     type: 'N', size: 4, decimalPlaces: 0 },
+    { name: 'LORRY_NO',  type: 'C', size: 20 },
+    { name: 'DIST_KM',   type: 'N', size: 8, decimalPlaces: 0 },
   ];
 
   const records = rows.map(r => ({
@@ -265,6 +288,11 @@ async function exportInvoicesDbf(db, filters = {}) {
     TCS: num(r.tcs, 2),
     RUND: num(r.rund, 2),
     TOT: num(r.tot, 2),
+    ADDL_NAME: fit(r.addl_name, 40),
+    ADDL_CHG: num(r.addl_chg, 2),
+    NO_TI: parseInt(r.no_ti) || 0,
+    LORRY_NO: fit(r.lorry_no, 20),
+    DIST_KM: parseInt(r.distance_km) || 0,
   }));
 
   return emit(filters.format, 'INV', fields, records);
@@ -272,7 +300,15 @@ async function exportInvoicesDbf(db, filters = {}) {
 
 // ── PURCHASES (PURCHASE.DBF structure) ────────────────────────
 async function exportPurchasesDbf(db, filters = {}) {
-  let query = 'SELECT * FROM purchases WHERE 1=1';
+  // purchases.br is never written, so BR came out blank on every row. The
+  // depot lives on the lots: the voucher's own lot when it is lot-wise,
+  // otherwise this dealer's lots in the trade.
+  let query = `SELECT p.*, COALESCE(
+      (SELECT l.branch FROM lots l WHERE l.auction_id = p.auction_id
+          AND TRIM(COALESCE(p.lot_no,'')) <> '' AND l.lot_no = p.lot_no LIMIT 1),
+      (SELECT GROUP_CONCAT(DISTINCT l.branch) FROM lots l WHERE l.auction_id = p.auction_id
+          AND UPPER(TRIM(l.name)) = UPPER(TRIM(p.name)) AND TRIM(COALESCE(l.branch,'')) <> '')
+    ) AS lot_branch FROM purchases p WHERE 1=1`;
   const params = [];
   if (filters.ano) { query += ' AND TRIM(ano) = TRIM(?)'; params.push(filters.ano); }
   if (filters.from && filters.to) { query += ' AND date BETWEEN ? AND ?'; params.push(filters.from, filters.to); }
@@ -297,13 +333,14 @@ async function exportPurchasesDbf(db, filters = {}) {
     { name: 'RUND',    type: 'N', size: 8, decimalPlaces: 2 },
     { name: 'TOTAL',   type: 'N', size: 14, decimalPlaces: 2 },
     { name: 'TDS',     type: 'N', size: 12, decimalPlaces: 2 },
+    { name: 'LOT_NO',  type: 'C', size: 10 },   // lot-wise vouchers only
   ];
 
   const records = rows.map(r => ({
     ANO: fit(r.ano, 10),
     DATE: fmtDate(r.date),
     STATE: fit(r.state, 20),
-    BR: fit(r.br, 30),
+    BR: fit(r.br || r.lot_branch, 30),
     NAME: fit(r.name, 50),
     ADD_LINE: fit(r.add_line, 80),
     PLACE: fit(r.place, 30),
@@ -317,6 +354,7 @@ async function exportPurchasesDbf(db, filters = {}) {
     RUND: num(r.rund, 2),
     TOTAL: num(r.total, 2),
     TDS: num(r.tds, 2),
+    LOT_NO: fit(r.lot_no, 10),
   }));
 
   return emit(filters.format, 'PURCHASE', fields, records);
@@ -324,7 +362,13 @@ async function exportPurchasesDbf(db, filters = {}) {
 
 // ── BILLS of SUPPLY (BILL.DBF structure) ──────────────────────
 async function exportBillsDbf(db, filters = {}) {
-  let query = 'SELECT * FROM bills WHERE 1=1';
+  // Same BR gap as purchases — see exportPurchasesDbf.
+  let query = `SELECT b.*, COALESCE(
+      (SELECT l.branch FROM lots l WHERE l.auction_id = b.auction_id
+          AND TRIM(COALESCE(b.lot_no,'')) <> '' AND l.lot_no = b.lot_no LIMIT 1),
+      (SELECT GROUP_CONCAT(DISTINCT l.branch) FROM lots l WHERE l.auction_id = b.auction_id
+          AND UPPER(TRIM(l.name)) = UPPER(TRIM(b.name)) AND TRIM(COALESCE(l.branch,'')) <> '')
+    ) AS lot_branch FROM bills b WHERE 1=1`;
   const params = [];
   if (filters.ano) { query += ' AND TRIM(ano) = TRIM(?)'; params.push(filters.ano); }
   if (filters.from && filters.to) { query += ' AND date BETWEEN ? AND ?'; params.push(filters.from, filters.to); }
@@ -349,13 +393,14 @@ async function exportBillsDbf(db, filters = {}) {
     { name: 'COST',    type: 'N', size: 14, decimalPlaces: 2 },
     { name: 'IGST',    type: 'N', size: 12, decimalPlaces: 2 },
     { name: 'NET',     type: 'N', size: 14, decimalPlaces: 2 },
+    { name: 'LOT_NO',  type: 'C', size: 10 },   // lot-wise bills only
   ];
 
   const records = rows.map(r => ({
     ANO: fit(r.ano, 10),
     DATE: fmtDate(r.date),
     STATE: fit(r.state, 20),
-    BR: fit(r.br, 30),
+    BR: fit(r.br || r.lot_branch, 30),
     CRPT: fit(r.crpt, 10),
     BIL: parseInt(r.bil) || 0,
     NAME: fit(r.name, 50),
@@ -369,6 +414,7 @@ async function exportBillsDbf(db, filters = {}) {
     COST: num(r.cost, 2),
     IGST: num(r.igst, 2),
     NET: num(r.net, 2),
+    LOT_NO: fit(r.lot_no, 10),
   }));
 
   return emit(filters.format, 'BILL', fields, records);
@@ -392,6 +438,13 @@ async function exportTradersDbf(db) {
     { name: 'IFSC',       type: 'C', size: 15 },
     { name: 'ACCTNUM',    type: 'C', size: 25 },
     { name: 'HOLDER_NM',  type: 'C', size: 50 },
+    // Appended 2026-12-18 — the Excel export (exportSellersXlsx) already
+    // carried these; the .dbf did not.
+    { name: 'TAN',        type: 'C', size: 14 },
+    { name: 'USER_ID',    type: 'C', size: 20 },
+    { name: 'DOB',        type: 'C', size: 10 },
+    { name: 'WHATSAPP',   type: 'C', size: 20 },
+    { name: 'EMAIL',      type: 'C', size: 60 },
   ];
 
   const records = rows.map(r => ({
@@ -408,6 +461,11 @@ async function exportTradersDbf(db) {
     IFSC: fit(r.ifsc, 15),
     ACCTNUM: fit(r.acctnum, 25),
     HOLDER_NM: fit(r.holder_name, 50),
+    TAN: fit(r.tan, 14),
+    USER_ID: fit(r.user_id, 20),
+    DOB: fmtDate(r.dob),
+    WHATSAPP: fit(r.whatsapp, 20),
+    EMAIL: fit(r.email, 60),
   }));
 
   return writeDbfBuffer(fields, records);
@@ -431,6 +489,25 @@ async function exportBuyersDbf(db) {
     { name: 'TEL',      type: 'C', size: 20 },
     { name: 'TI',       type: 'C', size: 20 },
     { name: 'SALE',     type: 'C', size: 2 },
+    // Appended 2026-12-18 — the Excel export (exportBuyersXlsx) already
+    // carried these; the .dbf did not. Consignee (Shipped To) is its own
+    // party with its own identifiers.
+    { name: 'TAN',      type: 'C', size: 14 },
+    { name: 'CODE',     type: 'C', size: 10 },
+    { name: 'SBL',      type: 'C', size: 20 },
+    { name: 'EMAIL',    type: 'C', size: 60 },
+    { name: 'TDSQ',     type: 'C', size: 5 },
+    { name: 'DOB',      type: 'C', size: 10 },
+    { name: 'CBUYER1',  type: 'C', size: 50 },
+    { name: 'CADD1',    type: 'C', size: 80 },
+    { name: 'CADD2',    type: 'C', size: 80 },
+    { name: 'CPLA',     type: 'C', size: 30 },
+    { name: 'CPIN',     type: 'C', size: 10 },
+    { name: 'CSTATE',   type: 'C', size: 20 },
+    { name: 'CST_CODE', type: 'C', size: 10 },
+    { name: 'CGSTIN',   type: 'C', size: 20 },
+    { name: 'CSBL',     type: 'C', size: 20 },
+    { name: 'CPAN',     type: 'C', size: 14 },
   ];
 
   const records = rows.map(r => ({
@@ -447,6 +524,22 @@ async function exportBuyersDbf(db) {
     TEL: fit(r.tel, 20),
     TI: fit(r.ti, 20),
     SALE: fit(r.sale, 2) || 'L',
+    TAN: fit(r.tan, 14),
+    CODE: fit(r.code, 10),
+    SBL: fit(r.sbl, 20),
+    EMAIL: fit(r.email, 60),
+    TDSQ: fit(r.tdsq, 5),
+    DOB: fmtDate(r.dob),
+    CBUYER1: fit(r.cbuyer1, 50),
+    CADD1: fit(r.cadd1, 80),
+    CADD2: fit(r.cadd2, 80),
+    CPLA: fit(r.cpla, 30),
+    CPIN: fit(r.cpin, 10),
+    CSTATE: fit(r.cstate, 20),
+    CST_CODE: fit(r.cst_code, 10),
+    CGSTIN: fit(r.cgstin, 20),
+    CSBL: fit(r.csbl, 20),
+    CPAN: fit(r.cpan, 14),
   }));
 
   return writeDbfBuffer(fields, records);
@@ -490,6 +583,48 @@ async function exportDebitNotesDbf(db, filters = {}) {
   return emit(filters.format, 'DEBIT', fields, records);
 }
 
+// ── PLANTER DEBIT NOTES ───────────────────────────────────────
+// debit_notes_planter had no export at all. Same columns as the dealer
+// file, plus LOT_NO for lot-wise notes.
+async function exportDebitNotesPlanterDbf(db, filters = {}) {
+  let query = 'SELECT * FROM debit_notes_planter WHERE 1=1';
+  const params = [];
+  if (filters.ano) { query += ' AND TRIM(ano) = TRIM(?)'; params.push(filters.ano); }
+  if (filters.from && filters.to) { query += ' AND date BETWEEN ? AND ?'; params.push(filters.from, filters.to); }
+  query += ' ORDER BY date, CAST(note_no AS INTEGER), note_no';
+  const rows = db.all(query, params);
+
+  const fields = [
+    { name: 'ANO',     type: 'C', size: 10 },
+    { name: 'DATE',    type: 'C', size: 10 },
+    { name: 'STATE',   type: 'C', size: 20 },
+    { name: 'NAME',    type: 'C', size: 50 },
+    { name: 'NOTE_NO', type: 'C', size: 10 },
+    { name: 'LOT_NO',  type: 'C', size: 10 },
+    { name: 'AMOUNT',  type: 'N', size: 14, decimalPlaces: 2 },
+    { name: 'CGST',    type: 'N', size: 12, decimalPlaces: 2 },
+    { name: 'SGST',    type: 'N', size: 12, decimalPlaces: 2 },
+    { name: 'IGST',    type: 'N', size: 12, decimalPlaces: 2 },
+    { name: 'TOTAL',   type: 'N', size: 14, decimalPlaces: 2 },
+  ];
+
+  const records = rows.map(r => ({
+    ANO: fit(r.ano, 10),
+    DATE: fmtDate(r.date),
+    STATE: fit(r.state, 20),
+    NAME: fit(r.name, 50),
+    NOTE_NO: fit(r.note_no, 10),
+    LOT_NO: fit(r.lot_no, 10),
+    AMOUNT: num(r.amount, 2),
+    CGST: num(r.cgst, 2),
+    SGST: num(r.sgst, 2),
+    IGST: num(r.igst, 2),
+    TOTAL: num(r.total, 2),
+  }));
+
+  return emit(filters.format, 'DEBITP', fields, records);
+}
+
 // ── Registry for easy routing ─────────────────────────────────
 // Every transactional module supports BOTH trade/auction-wise and date-wise
 // filtering (auctionWise + dateWise). Master data (traders, buyers) is
@@ -502,6 +637,7 @@ const DBF_EXPORTS = {
   traders:      { fn: exportTradersDbf,     name: 'NAM',      label: 'Sellers (NAM.DBF)' },
   buyers:       { fn: exportBuyersDbf,      name: 'SBL',      label: 'Buyers (SBL.DBF)' },
   debit_notes:  { fn: exportDebitNotesDbf,  name: 'DEBIT',    auctionWise: true, dateWise: true, label: 'Debit Notes' },
+  debit_notes_planter: { fn: exportDebitNotesPlanterDbf, name: 'DEBITP', auctionWise: true, dateWise: true, label: 'Debit Notes — Planter' },
 };
 
 module.exports = {
@@ -513,4 +649,5 @@ module.exports = {
   exportTradersDbf,
   exportBuyersDbf,
   exportDebitNotesDbf,
+  exportDebitNotesPlanterDbf,
 };
