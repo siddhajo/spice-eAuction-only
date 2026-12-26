@@ -2338,6 +2338,13 @@ app.get('/api/me', requireAnyPermission('view', 'lot_entry_view', 'self_password
 // user's own unacked rows, so there's no permission tier beyond "signed
 // in" — a lot_entry user has no `view` permission but still needs to see
 // a notice addressed to them.
+// "Update the other app too" reminders: seller / buyer changes here are sent
+// to the other app's bell, and its changes arrive in ours (master-reminders.js).
+// The two apps keep separate lists; nothing is synced.
+require('./master-reminders').mountMasterReminders(app, {
+  getDb, requireView, requireUserManage, appLabel: 'Auction',
+});
+
 app.get('/api/session-alerts', requireAnyPermission('view', 'lot_entry_view', 'self_password'), (req, res) => {
   const db = getDb();
   const alerts = db.all(
@@ -5743,6 +5750,68 @@ function startOutreachSweeper() {
   if (first.unref) first.unref();
 }
 
+// Seller turnover for one financial year — the "Turnover" tab of the Sellers
+// screen's info modal. Totals are taken from getPoolerRegister() itself (the
+// same rows, filtered the same way by trader_id and the same date range), so
+// the tab and the Pooler Register it links to can never disagree:
+//   qty         = Σ lots.qty           (the register's Qty column)
+//   billamount  = Σ lots.balance       (the register's Bill Amount column)
+// The FY runs from the month/day of Settings → FY Start Date (season_start),
+// 1 April when that is blank. `?fy=2026` = FY 2026-27; default = the FY
+// holding today. `fys` lists every FY the seller has lots in (plus the
+// current one) so the tab can offer them.
+app.get('/api/traders/:id(\\d+)/turnover', requireView, (req, res) => {
+  try {
+    const db = getDb();
+    const id = Number(req.params.id);
+    const t = db.get('SELECT id, name FROM traders WHERE id = ?', [id]);
+    if (!t) return res.status(404).json({ error: 'Seller not found' });
+    const ss = String(getSetting(db, 'season_start') || '').trim();
+    const md = /^\d{4}-(\d{2})-(\d{2})$/.exec(ss);
+    const startMD = md ? `${md[1]}-${md[2]}` : '04-01';
+    const fyOf = (iso) => { const y = Number(String(iso).slice(0, 4)); return String(iso).slice(5, 10) >= startMD ? y : y - 1; };
+    const today = require('./ist').istToday ? require('./ist').istToday() : new Date().toISOString().slice(0, 10);
+    const curFy = fyOf(today);
+    const fy = /^\d{4}$/.test(String(req.query.fy || '')) ? Number(req.query.fy) : curFy;
+    const from = `${fy}-${startMD}`;
+    const endD = new Date(Date.UTC(fy + 1, Number(startMD.slice(0, 2)) - 1, Number(startMD.slice(3, 5)) - 1));
+    const to = endD.toISOString().slice(0, 10);
+    const { getPoolerRegister } = require('./calculations');
+    const reg = getPoolerRegister(db, { from, to, traderId: id });
+    const tot = { lots: 0, qty: 0, billamount: 0, value: 0 };
+    // One register party per NAME the seller's lots carry (a lot keeps the
+    // name it was entered under). Usually one; when there are several, the
+    // tab links each, because the register lists them as separate parties.
+    const names = [];
+    for (const p of reg.parties || []) {
+      const tt = p.summary || {};
+      const n = { name: p.name, lots: (p.rows || []).length,
+                  qty: Math.round((Number(tt.qty) || 0) * 1000) / 1000,
+                  billamount: Math.round((Number(tt.billamount) || 0) * 100) / 100 };
+      names.push(n);
+      tot.lots += n.lots;
+      tot.qty += Number(tt.qty) || 0;
+      tot.billamount += Number(tt.billamount) || 0;
+      tot.value += Number(tt.value) || 0;
+    }
+    // FYs this seller has lots in (auction dates), newest first.
+    const dates = db.all(`SELECT DISTINCT a.date AS d FROM lots l JOIN auctions a ON a.id = l.auction_id
+                           WHERE l.trader_id = ? AND a.date IS NOT NULL AND a.date <> ''`, [id]);
+    const fySet = new Set([curFy]);
+    for (const r of dates) if (/^\d{4}-\d{2}-\d{2}/.test(r.d)) fySet.add(fyOf(r.d));
+    const label = (y) => `${y}-${String((y + 1) % 100).padStart(2, '0')}`;
+    res.json({
+      trader_id: id, name: t.name, fy, fyLabel: label(fy), from, to,
+      lots: tot.lots,
+      qty: Math.round(tot.qty * 1000) / 1000,
+      billamount: Math.round(tot.billamount * 100) / 100,
+      value: Math.round(tot.value * 100) / 100,
+      names,
+      fys: [...fySet].sort((a, b) => b - a).map(y => ({ fy: y, label: label(y) })),
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // NOTE: :id is constrained to digits so this parametric route does NOT shadow
 // the literal `/api/traders/template` route registered later — otherwise a GET
 // for the seller import template was captured here (id="template") and 404'd
@@ -8510,6 +8579,25 @@ function rememberFormdPlace(db, place, username) {
   return true;
 }
 
+// Auction time (when bidding starts) — printed on both lot-receipt formats.
+// Stored in auctions.start_time as 24-hour "HH:MM" (the column existed but
+// nothing wrote it). Accepts "HH:MM" / "H:MM", optionally with AM/PM; blank
+// or unparseable → '' (no time line on the receipt).
+function normalizeAuctionTime(v) {
+  const s = String(v == null ? '' : v).trim().toUpperCase();
+  const m = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/.exec(s);
+  if (!m) return '';
+  let h = Number(m[1]); const min = Number(m[2]);
+  if (m[3]) { if (h < 1 || h > 12) return ''; h = (h % 12) + (m[3] === 'PM' ? 12 : 0); }
+  if (h > 23 || min > 59) return '';
+  return String(h).padStart(2, '0') + ':' + String(min).padStart(2, '0');
+}
+function auctionTimeFromBody(body) {
+  if (Object.prototype.hasOwnProperty.call(body || {}, 'auction_time')) return normalizeAuctionTime(body.auction_time);
+  if (Object.prototype.hasOwnProperty.call(body || {}, 'start_time')) return normalizeAuctionTime(body.start_time);
+  return undefined;   // absent → leave alone (PUT) / blank (POST)
+}
+
 app.post('/api/auctions', requireAuctionWrite, (req, res) => {
   const { ano, date, crop_type, state } = req.body;
   const db = getDb();
@@ -8518,11 +8606,12 @@ app.post('/api/auctions', requireAuctionWrite, (req, res) => {
   const defaultState = getSetting(db, 'business_state')    || 'TAMIL NADU';
   const place = normalizeAuctionPlace(req.body.place);
   const mainBranch = normalizeMainBranch(db, req.body.main_branch);
-  db.run('INSERT INTO auctions (ano,date,crop_type,state,place,main_branch) VALUES (?,?,?,?,?,?)',
-    [ano, d, crop_type||defaultCrop, state||defaultState, place, mainBranch]);
+  const auctionTime = auctionTimeFromBody(req.body) || '';
+  db.run('INSERT INTO auctions (ano,date,crop_type,state,place,main_branch,start_time) VALUES (?,?,?,?,?,?,?)',
+    [ano, d, crop_type||defaultCrop, state||defaultState, place, mainBranch, auctionTime]);
   const created = db.get('SELECT id FROM auctions WHERE ano = ? AND date = ? ORDER BY id DESC LIMIT 1', [ano, d]);
   const placeAdded = rememberFormdPlace(db, place, req.user && req.user.username);
-  res.json({ success: true, id: created ? created.id : null, place, placeAdded, main_branch: mainBranch });
+  res.json({ success: true, id: created ? created.id : null, place, placeAdded, main_branch: mainBranch, auction_time: auctionTime });
 });
 app.put('/api/auctions/:id', requireAuctionWrite, (req, res) => {
   const { ano, date, crop_type, state } = req.body;
@@ -8541,6 +8630,11 @@ app.put('/api/auctions/:id', requireAuctionWrite, (req, res) => {
   if (Object.prototype.hasOwnProperty.call(req.body, 'main_branch')) {
     db.run('UPDATE auctions SET main_branch = ? WHERE id = ?',
       [normalizeMainBranch(db, req.body.main_branch), req.params.id]);
+  }
+  // Same "absent means leave it alone" contract — only the Auction form sends it.
+  const auctionTime = auctionTimeFromBody(req.body);
+  if (auctionTime !== undefined) {
+    db.run('UPDATE auctions SET start_time = ? WHERE id = ?', [auctionTime, req.params.id]);
   }
   if (hasPlace) {
     db.run('UPDATE auctions SET ano=?, date=?, crop_type=?, state=?, place=? WHERE id=?',

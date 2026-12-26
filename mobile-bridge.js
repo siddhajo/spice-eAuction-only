@@ -158,7 +158,36 @@ function getReceiptConfig(db) {
 }
 
 // ── HEADER (full size: ~340pt wide) ──────────────────────────────
-function addReceiptHeader(doc, appTitle, branch, dateFmt, tradeNo, pageW, companyPhone, companyGstin) {
+// The auction's start time ("HH:MM", 24h, auctions.start_time) as it prints
+// on the lot receipts — "2:30 PM". Blank when no time was set on the auction,
+// and then the date prints alone (see drawAuctionDateLine).
+function fmtAuctionTime(t) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '').trim());
+  if (!m) return '';
+  const h = Number(m[1]);
+  return ((h % 12) || 12) + ':' + m[2] + ' ' + (h < 12 ? 'AM' : 'PM');
+}
+
+// "Auction #23 ............ Date: 26/12/2026, 9:30 AM" — the auction time
+// rides IN the date field. The date side gets whatever width "Auction #N"
+// leaves, and the font steps down (never below 5pt) until it fits, so a
+// 58mm roll keeps it on one line instead of wrapping or overlapping.
+function drawAuctionDateLine(doc, m, w, y, tradeNo, dateFmt, auctionTime, size) {
+  const tm = fmtAuctionTime(auctionTime);
+  const left = 'Auction #' + tradeNo;
+  const right = 'Day: ' + dateFmt + (tm ? ', ' + tm : '');
+  let sz = size;
+  doc.font('Helvetica').fontSize(sz);
+  while (sz > 5 && doc.widthOfString(left) + doc.widthOfString(right) + 6 > w) {
+    sz -= 0.25; doc.fontSize(sz);
+  }
+  const lw = doc.widthOfString(left) + 6;
+  doc.text(left, m, y, { width: lw, lineBreak: false });
+  doc.text(right, m + lw, y, { width: w - lw, align: 'right', lineBreak: false });
+  doc.fontSize(size);
+}
+
+function addReceiptHeader(doc, appTitle, branch, dateFmt, tradeNo, pageW, companyPhone, companyGstin, auctionTime) {
   const pw = pageW || 340;
   const m = receiptMargin(pw, false);
   const w = pw - 2 * m;
@@ -195,8 +224,7 @@ function addReceiptHeader(doc, appTitle, branch, dateFmt, tradeNo, pageW, compan
   // narrow thermal roll (it used to wrap when w/2 was too small for the value).
   doc.font('Helvetica').fontSize(fs(BODY));
   const y0 = doc.y;
-  doc.text('Auction #' + tradeNo, m, y0, { width: w * 0.45, lineBreak: false });
-  doc.text('Date: ' + dateFmt, m + w * 0.45, y0, { width: w * 0.55, align: 'right', lineBreak: false });
+  drawAuctionDateLine(doc, m, w, y0, tradeNo, dateFmt, auctionTime, fs(BODY));
   doc.y = y0 + Math.max(10, 13 * Math.min(1, sc));
   doc.moveDown(0.2);
   doc.moveTo(m, doc.y).lineTo(m + w, doc.y).dash(3, { space: 3 }).lineWidth(0.5).stroke().undash();
@@ -204,7 +232,7 @@ function addReceiptHeader(doc, appTitle, branch, dateFmt, tradeNo, pageW, compan
 }
 
 // ── HEADER (compact: ~180pt wide, thermal-printer friendly) ──────
-function addReceiptHeaderCompact(doc, appTitle, branch, dateFmt, tradeNo, pageW) {
+function addReceiptHeaderCompact(doc, appTitle, branch, dateFmt, tradeNo, pageW, auctionTime) {
   const pw = pageW || 180;
   const m = receiptMargin(pw, true);
   const w = pw - 2 * m;
@@ -221,8 +249,7 @@ function addReceiptHeaderCompact(doc, appTitle, branch, dateFmt, tradeNo, pageW)
   // Smaller font + wider Date column + no wrap keeps it on one line.
   doc.font('Helvetica').fontSize(fs(BODY));
   const y0 = doc.y;
-  doc.text('Auction #' + tradeNo, m, y0, { width: w * 0.45, lineBreak: false });
-  doc.text('Date: ' + dateFmt, m + w * 0.45, y0, { width: w * 0.55, align: 'right', lineBreak: false });
+  drawAuctionDateLine(doc, m, w, y0, tradeNo, dateFmt, auctionTime, fs(BODY));
   // 12, not 10: the Auction/Date line now prints at BODY (8pt) like the rest
   // of the stub, and the old advance dropped the dashed rule onto it.
   doc.y = y0 + Math.max(11, 12 * sc);
@@ -279,7 +306,7 @@ function renderSellerReceipt(doc, sellerLots, cfg) {
   const lb = (k, d) => L[k] || d;
   const headerBranch = cfg.branch || lot.branch;
 
-  addReceiptHeader(doc, cfg.appTitle, headerBranch, dateFmt, lot.ano, pageW, cfg.companyPhone, cfg.companyGstin);
+  addReceiptHeader(doc, cfg.appTitle, headerBranch, dateFmt, lot.ano, pageW, cfg.companyPhone, cfg.companyGstin, lot.auction_time);
 
   const godownLine = receiptGodownLine(sellerLots);
   if (godownLine) {
@@ -558,7 +585,17 @@ function buildEscposReceipt(lots, cfg, opts) {
   if (cfg.companyGstin) line('GSTIN: ' + cfg.companyGstin);
   left();
   rule();
-  line(lr('Auction #' + (lot0.ano || ''), 'Date: ' + dateFmt));
+  {
+    // Time rides in the date field. On a 32-char (58mm) line
+    // "Auction #23" + "Day: 26/12/2026, 9:30 AM" does not fit, so the
+    // "Day:" label goes first, then the date drops to its own line.
+    const tm = fmtAuctionTime(lot0.auction_time);
+    const left = 'Auction #' + (lot0.ano || '');
+    const dt = dateFmt + (tm ? ', ' + tm : '');
+    if (left.length + ('Day: ' + dt).length + 1 <= WIDTH) line(lr(left, 'Day: ' + dt));
+    else if (left.length + dt.length + 1 <= WIDTH) line(lr(left, dt));
+    else { line(left); line(lr('', 'Day: ' + dt)); }
+  }
   rule();
   boldOn();
   for (const sl of _wrapWords('Seller: ' + (lot0.trader_name || ''), WIDTH)) line(sl);
@@ -714,7 +751,7 @@ function renderSellerReceiptCompact(doc, sellerLots, cfg) {
   const lb = (k, d) => L[k] || d;
   const headerBranch = cfg.branch || lot.branch;
 
-  addReceiptHeaderCompact(doc, cfg.appTitle, headerBranch, dateFmt, lot.ano, pageW);
+  addReceiptHeaderCompact(doc, cfg.appTitle, headerBranch, dateFmt, lot.ano, pageW, lot.auction_time);
 
   const godownLineC = receiptGodownLine(sellerLots);
   if (godownLineC) {
@@ -887,7 +924,7 @@ const LOT_SELECT_SQL = `
       (SELECT tb.ifsc FROM trader_banks tb WHERE tb.id = l.bank_id AND tb.trader_id = t.id),
       t.ifsc, ''
     ) AS ifsc,
-    a.ano, a.date, a.crop_type
+    a.ano, a.date, a.crop_type, a.start_time AS auction_time
   FROM lots l
   JOIN auctions a ON a.id = l.auction_id
   LEFT JOIN traders t ON t.id = l.trader_id

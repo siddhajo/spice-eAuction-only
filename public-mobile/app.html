@@ -1375,7 +1375,9 @@ async function loadAvailableTrades(){
     for(var i=0;i<trades.length;i++){
       var a=trades[i];
       var ts='';
-      if(a.start_time||a.end_time) ts=' ('+(a.start_time||'--')+' - '+(a.end_time||'--')+')';
+      // start_time is the Auction Time set on the desktop Auction form; end_time is never written, so show the start alone.
+      if(a.start_time&&!a.end_time) ts=' ('+a.start_time+')';
+      else if(a.start_time||a.end_time) ts=' ('+(a.start_time||'--')+' - '+(a.end_time||'--')+')';
       var opt=document.createElement('option');
       opt.value=a.id;
       opt.setAttribute('data-ano',a.ano);

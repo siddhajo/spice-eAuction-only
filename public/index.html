@@ -9884,7 +9884,14 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
 <!-- MODALS -->
 <div class="modal-bg" id="trader-view-modal"><div class="modal" style="max-width:560px">
   <h2 id="trader-view-title">Seller</h2>
-  <div id="trader-view-body"></div>
+  <!-- Two tabs: the seller's details (what this card always showed) and their
+       turnover for a financial year. See viewTraderDetails / tvLoadTurnover. -->
+  <div class="tv-tabs" role="tablist" style="display:flex;gap:4px;border-bottom:1.5px solid var(--border);margin:0 0 14px">
+    <button type="button" class="tv-tab" data-tv="turnover" role="tab" onclick="tvShowTab('turnover')">Turnover</button>
+    <button type="button" class="tv-tab" data-tv="info" role="tab" onclick="tvShowTab('info')">Info</button>
+  </div>
+  <div id="trader-view-turnover" data-tv-pane="turnover"></div>
+  <div id="trader-view-body" data-tv-pane="info" style="display:none"></div>
   <div class="actions">
     <button class="btn btn-o" onclick="hideModal('trader-view-modal')">Close</button>
     <!-- Editing a seller needs trader_write; view-only users see the card without it. -->
@@ -9997,6 +10004,10 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
   <div class="sgrid">
     <div class="fg"><label>Auction No *</label><input id="a-ano"></div>
     <div class="fg"><label>Date *</label><input type="date" id="a-date"></div>
+    <!-- When bidding starts. Prints on both lot-receipt formats (compact and
+         detailed, desktop and mobile). Optional — blank prints no time line.
+         Stored in auctions.start_time as 24-hour HH:MM. -->
+    <div class="fg"><label>Auction Time</label><input type="time" id="a-time"></div>
     <div class="fg"><label>Crop Type</label><input id="a-crpt"></div>
     <div class="fg"><label>State</label><select id="a-state"><option>TAMIL NADU</option><option>KERALA</option></select></div>
   </div>
@@ -29501,6 +29512,11 @@ function leBuildReceiptHtml(format, lots, ctx) {
   // Business Mode), via the shared fmtD helper; fall back to today's date.
   const dateStr = fmtD(auction.date || today);
   const ano = auction.ano || '?';
+  // Auction time (auctions.start_time, "HH:MM") → "2:30 PM"; '' = not set,
+  // and then the date prints alone. It rides IN the date field
+  // ("26/12/2026, 9:30 AM") on both formats — one field, not a second line.
+  const auctionTime = fmtAuctionTime12(auction.start_time);
+  const dateTimeStr = auctionTime ? dateStr + ', ' + auctionTime : dateStr;
 
   const escapeHtml = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 
@@ -29524,12 +29540,20 @@ function leBuildReceiptHtml(format, lots, ctx) {
   // mobile receipt honours, so the desktop print matches.
   const fields = _leReceiptFields(cfg);
   if (format === 'compact') {
-    return leBuildCompactHtml({ groups, co, dateStr, ano, printedAt, escapeHtml, paperWidthMm, fields, portalUrl });
+    return leBuildCompactHtml({ groups, co, dateStr: dateTimeStr, ano, auctionTime, printedAt, escapeHtml, paperWidthMm, fields, portalUrl });
   }
   // `totalsStacked` MUST be handed over: leBuildDetailedHtml reads it when it
   // lays out the footer figures, and it is scoped to this function. Without it
   // in the bag the detailed slip threw ReferenceError and never rendered.
-  return leBuildDetailedHtml({ groups, co, dateStr, ano, printedAt, traderInfo, escapeHtml, paperWidthMm, fields, totalsStacked, portalUrl });
+  return leBuildDetailedHtml({ groups, co, dateStr: dateTimeStr, ano, auctionTime, printedAt, traderInfo, escapeHtml, paperWidthMm, fields, totalsStacked, portalUrl });
+}
+// "14:30" → "2:30 PM". Same output as fmtAuctionTime() in mobile-bridge.js,
+// so the desktop and mobile receipts print the time identically.
+function fmtAuctionTime12(t){
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '').trim());
+  if (!m) return '';
+  const h = Number(m[1]);
+  return ((h % 12) || 12) + ':' + m[2] + ' ' + (h < 12 ? 'AM' : 'PM');
 }
 
 // Lot-receipt columns the operator turned on (Settings → Lot Entry Defaults),
@@ -29580,7 +29604,7 @@ function leGroupLotsByTrader(lots) {
 // 80mm wide monospace slip. One <section> per seller. Page-break
 // between sections so each seller starts on a fresh slip.
 function leBuildCompactHtml(p) {
-  const { groups, co, dateStr, ano, escapeHtml, fields, portalUrl } = p;
+  const { groups, co, dateStr, ano, auctionTime, escapeHtml, fields, portalUrl } = p;
   const { tradeName } = co;
   const onKeys = new Set(fields.map(f => f.key));
   // Lean thermal stub — company name + branch, auction/date, seller NAME, the
@@ -29647,7 +29671,8 @@ function leBuildCompactHtml(p) {
   .hdr { text-align:center; font-weight:700; font-size:${fpx(14)}px; letter-spacing:.5px }
   .sub { text-align:center; font-size:${BODY}px; margin-top:1px }
   hr.dashed { border:none; border-top:1px dashed #000; margin:6px 0 }
-  .meta { display:flex; justify-content:space-between; gap:8px; font-size:${BODY}px }
+  .meta { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 8px; font-size:${BODY}px }
+  .meta span:last-child { margin-left:auto }
   .meta span { white-space:nowrap }
   .planter { margin-top:6px; font-size:${BODY}px }
   table.rows { width:100%; border-collapse:collapse; margin-top:6px; font-size:${BODY}px }
@@ -29670,7 +29695,7 @@ function leBuildCompactHtml(p) {
 // Mirrors the modern ASPPL Spice e-Auction format reviewed by dad,
 // with Grade / Litre / Sample Wt columns DROPPED per his red marks.
 function leBuildDetailedHtml(p) {
-  const { groups, co, dateStr, ano, printedAt, traderInfo, escapeHtml, fields, totalsStacked, portalUrl } = p;
+  const { groups, co, dateStr, ano, auctionTime, printedAt, traderInfo, escapeHtml, fields, totalsStacked, portalUrl } = p;
   // Detailed slip header is a compact letterhead: logo to the side with the
   // company name, branch, phone and GSTIN beside it. PAN / FSSAI / SBL and the
   // full address stay off the slip — those live on the tax invoice PDFs.
@@ -29728,7 +29753,7 @@ function leBuildDetailedHtml(p) {
       </header>
       <div class="dateline">
         <span>Auction #${escapeHtml(String(ano))}</span>
-        <span>Date: <b>${escapeHtml(dateStr)}</b></span>
+        <span>Day: <b>${escapeHtml(dateStr)}</b></span>
       </div>
       <hr class="dashed">
       <table class="meta-table">
@@ -29791,6 +29816,8 @@ function leBuildDetailedHtml(p) {
   /* Keep "Date: 12/08/2026" together on one line — never break the label off
      from its value. */
   .dateline span { white-space:nowrap }
+  .dateline { flex-wrap:wrap }
+  .dateline span:last-child { margin-left:auto }
   hr.dashed { border:none; border-top:1px dashed #888; margin:4px 0 6px }
   table.meta-table { width:100%; border-collapse:collapse; font-size:${BODY}px; margin-bottom:6px }
   table.meta-table td { padding:1px 0; vertical-align:top; line-height:1.3 }
@@ -33308,7 +33335,101 @@ function viewTraderDetails(t){
   document.getElementById('trader-view-body').innerHTML=html||'<p style="color:var(--text3);text-align:center;padding:20px">No details available</p>';
   document.getElementById('trader-view-title').textContent=t.name||'Seller';
   document.getElementById('trader-view-edit-btn').onclick=()=>{hideModal('trader-view-modal');openTraderEdit(t)};
+  // Turnover tab: fetched now (for the current FY) so switching tabs is
+  // instant. Every open starts on Turnover (the first tab).
+  _tvTrader = t;
+  tvShowTab('turnover');
+  tvLoadTurnover(t.id, '');
   showModal('trader-view-modal');
+}
+
+// ── Seller card: Turnover tab ──────────────────────────────────
+// Total Qty and Total Bill Amount for one financial year, from
+// GET /api/traders/:id/turnover — which totals the Pooler Register's own
+// rows, so the figures here and the register the link opens always agree.
+let _tvTrader = null;
+let _tvSeq = 0;
+function tvShowTab(which){
+  document.querySelectorAll('#trader-view-modal .tv-tab').forEach(b => {
+    const on = b.dataset.tv === which;
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    // Active tab: filled green-tint background + green underline, so which
+    // tab is showing reads at a glance.
+    b.style.cssText = 'background:' + (on ? 'var(--green-bg)' : 'none') + ';border:none;border-radius:8px 8px 0 0;border-bottom:2.5px solid ' + (on ? 'var(--green)' : 'transparent')
+      + ';margin-bottom:-1.5px;padding:8px 16px;font:inherit;font-size:13px;cursor:pointer;font-weight:' + (on ? '700' : '500')
+      + ';color:' + (on ? 'var(--green)' : 'var(--text2)');
+  });
+  document.querySelectorAll('#trader-view-modal [data-tv-pane]').forEach(p => {
+    p.style.display = p.dataset.tvPane === which ? '' : 'none';
+  });
+}
+async function tvLoadTurnover(traderId, fy){
+  const host = document.getElementById('trader-view-turnover');
+  if (!host) return;
+  if (!traderId) { host.innerHTML = '<p style="color:var(--text3);text-align:center;padding:20px">No seller id</p>'; return; }
+  const seq = ++_tvSeq;        // a slow reply for a previous seller / FY must not overwrite this one
+  host.innerHTML = '<p style="color:var(--text3);text-align:center;padding:20px">Loading turnover…</p>';
+  let d;
+  try { d = await j('/api/traders/' + encodeURIComponent(traderId) + '/turnover' + (fy ? '?fy=' + encodeURIComponent(fy) : '')); }
+  catch (e) {
+    if (seq !== _tvSeq) return;
+    host.innerHTML = '<p style="color:var(--red,#b91c1c);text-align:center;padding:20px">' + esc(e && e.message || 'Could not load turnover') + '</p>';
+    return;
+  }
+  if (seq !== _tvSeq) return;
+  const fyOpts = (d.fys || []).map(o => '<option value="' + o.fy + '"' + (o.fy === d.fy ? ' selected' : '') + '>FY ' + esc(o.label) + '</option>').join('');
+  const card = (label, val) => '<div style="flex:1;min-width:140px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--spice-card,var(--bg))">'
+    + '<div style="font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.5px">' + label + '</div>'
+    + '<div style="font-size:20px;font-weight:800;color:var(--text);margin-top:4px;font-variant-numeric:tabular-nums">' + val + '</div></div>';
+  const range = fmtD(d.from) + ' – ' + fmtD(d.to);
+  const names = d.names || [];
+  // One link per name the lots carry — the register lists each as its own
+  // party, so a single link would show only part of the turnover.
+  const linkFor = (n) => '<a href="#" onclick="tvOpenPoolerRegister(' + d.trader_id + ',' + esc(JSON.stringify(n.name)) + ',\'' + d.from + '\',\'' + d.to + '\');return false"'
+    + ' style="color:var(--green);font-weight:600">View in Pooler Register' + (names.length > 1 ? ' — ' + esc(n.name) : '') + ' ↗</a>';
+  let links = '';
+  if (d.lots > 0) {
+    links = names.length > 1
+      ? '<div style="font-size:12px;color:var(--text2);margin:2px 0 6px">This seller\'s lots carry ' + names.length + ' names in this year; the register lists each separately:</div>'
+        + names.map(n => '<div style="margin:4px 0;font-size:13px">' + linkFor(n) + ' <span style="color:var(--text3);font-size:12px">· ' + n.lots + ' lot' + (n.lots === 1 ? '' : 's') + ' · ' + fmtI(n.qty, 3) + ' kg · ₹' + fmtI(n.billamount, 0) + '</span></div>').join('')
+      : '<div style="font-size:13px">' + linkFor(names[0] || { name: d.name }) + '</div>';
+  }
+  host.innerHTML =
+    '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">'
+    + '<label style="font-size:12px;color:var(--text2);font-weight:600">Financial year</label>'
+    + '<select id="tv-fy" onchange="tvLoadTurnover(' + d.trader_id + ', this.value)" style="padding:6px 8px">' + fyOpts + '</select>'
+    + '<span style="font-size:12px;color:var(--text3)">' + esc(range) + '</span></div>'
+    + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">'
+    + card('Total Qty', fmtI(d.qty, 3) + ' <span style="font-size:12px;font-weight:600;color:var(--text3)">kg</span>')
+    + card('Total Bill Amount', '₹' + fmtI(d.billamount, 0))
+    + '</div>'
+    + '<div style="font-size:12px;color:var(--text3);margin-bottom:10px">' + (d.lots ? d.lots + ' lot' + (d.lots === 1 ? '' : 's') + ' in FY ' + esc(d.fyLabel) : 'No lots for this seller in FY ' + esc(d.fyLabel) + '.') + '</div>'
+    + links;
+}
+// Open Registers → Pooler Register filtered to this seller and FY, and load it.
+// The party is committed BEFORE the tab opens: onRegTypeChange() repopulates
+// the picker asynchronously and keeps the current pick only if it is still
+// in the list, so setting it afterwards would race that refresh and could be
+// wiped back to "All parties".
+async function tvOpenPoolerRegister(traderId, name, from, to){
+  hideModal('trader-view-modal');
+  const typeEl = document.getElementById('reg-type');
+  if (typeEl) typeEl.value = 'pooler';
+  const f = document.getElementById('reg-from'), t = document.getElementById('reg-to');
+  if (f) f.value = from;
+  if (t) t.value = to;
+  const a = document.getElementById('reg-auction'); if (a) a.value = '';
+  const hidden = document.getElementById('reg-party');
+  if (hidden) { hidden.value = name; hidden.dataset.traderId = String(traderId); hidden.dataset.gstin = ''; }
+  const inp = document.getElementById('reg-party-input'); if (inp) inp.value = name;
+  go('registers');
+  try {
+    if (typeof loadRegisterDefault === 'function') await loadRegisterDefault();
+    await populateRegParties();
+    // Still selected? (populateRegParties drops a pick that is not in range.)
+    if ((document.getElementById('reg-party') || {}).value !== name) regPartySelect(name, { trader_id: traderId, gstin: null });
+    await loadRegister();
+  } catch (e) { showError(e); }
 }
 
 // Uppercase-on-type for the seller/buyer master forms. A single delegated
@@ -34798,6 +34919,7 @@ function openAuctionAdd(){
   document.getElementById('a-id').value='';
   document.getElementById('a-ano').value='';
   document.getElementById('a-date').value='';
+  document.getElementById('a-time').value='';
   document.getElementById('a-crpt').value=getDefaultCropType();
   document.getElementById('a-state').value=getDefaultBusinessState();
   // Copy-from-previous section: create-mode only. Reset + populate sources.
@@ -35127,6 +35249,7 @@ function openAuctionEdit(a){
   document.getElementById('a-id').value=a.id;
   document.getElementById('a-ano').value=a.ano||'';
   document.getElementById('a-date').value=a.date||'';
+  document.getElementById('a-time').value=(/^\d{2}:\d{2}/.test(a.start_time||'')?String(a.start_time).slice(0,5):'');
   document.getElementById('a-crpt').value=a.crop_type||getDefaultCropType();
   document.getElementById('a-state').value=a.state||getDefaultBusinessState();
   loadAuctionPlaces(a.place || '');
@@ -35160,6 +35283,8 @@ async function saveAuction(){
   const id=document.getElementById('a-id').value;
   const body={ano:document.getElementById('a-ano').value,date:document.getElementById('a-date').value,
     crop_type:document.getElementById('a-crpt').value,state:document.getElementById('a-state').value,
+    // '' clears the time; only this form sends the key (others leave it alone).
+    auction_time:(document.getElementById('a-time')||{}).value||'',
     // '' is meaningful here — it clears the trade's venue back to the
     // configured branch — so the key is always sent from this form.
     place:auctionPlaceValue(),
@@ -54665,5 +54790,6 @@ async function pcDownload(){
   </div>
   <iframe title="How-to Guide" style="flex:1;width:100%;border:0;background:#fff"></iframe>
 </div>
+<script src="/master-reminders-ui.js" defer></script>
 </body>
 </html>

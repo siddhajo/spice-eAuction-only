@@ -159,7 +159,7 @@ const URL = 'rns-eauction.up.railway.app/my';
   `;
   const buildSlip = new Function(prelude +
     ['leGroupLotsByTrader', '_leReceiptFields', 'leBuildCompactHtml',
-     'leBuildDetailedHtml', 'leBuildReceiptHtml'].map(grab).join('\n\n') +
+     'leBuildDetailedHtml', 'fmtAuctionTime12', 'leBuildReceiptHtml'].map(grab).join('\n\n') +
     '\n; return leBuildReceiptHtml;')();
 
   const lots = [{ id: 1, lot_no: '101', trader_id: 7, name: 'GANESHBABU', branch: 'CUMBUM',
