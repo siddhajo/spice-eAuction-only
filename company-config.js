@@ -285,6 +285,7 @@ const DEFAULTS = [
   // Renamed from `interstate_invoice_prefix` (was inter-state only) — see the
   // migration in ensureSettings() which carries the old value across.
   { key: 'proforma_invoice_prefix', value: '',          category: 'invoice', label: 'Proforma Invoice No Prefix (Collection / Buyer Stmt / Merchant XML)', type: 'text' },
+  { key: 'collection_report_title', value: 'COLLECTION', category: 'invoice', label: 'Collection Report Title (heading printed on the Collection PDF / Excel)', type: 'text' },
   // Debit-note numbering — what prints on the DN PDF and goes out in the Tally
   // XML / e-invoice JSON, wrapped around the stored note number:
   //     <prefix><note_no><suffix>

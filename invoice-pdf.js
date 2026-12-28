@@ -1837,7 +1837,7 @@ function generateSalesInvoicePDF(invoiceData, cfg, saleType, invoiceNo, invoiceD
   // independent of bank info).
   const showBank = readFlag(cfg.flag_bank, true);
   if (showBank) {
-    doc.font('Helvetica').fontSize(8).text("Company's Bank Details", bkX, bky); bky += 11;
+    doc.font('Helvetica-Bold').fontSize(9).text("Company's Bank Details", bkX, bky, { underline: true }); bky += 12;
     // Bank pick: driven by business_state (KERALA → KL bank, otherwise TN bank).
     // The previous logic gated on `isASP`, which is permanently false in
     // single-company e-Auction — so EVERY invoice fell back to TN bank
@@ -1859,17 +1859,20 @@ function generateSalesInvoicePDF(invoiceData, cfg, saleType, invoiceNo, invoiceD
     const valW = bkInnerW - labelW;
     doc.font('Helvetica').fontSize(8).text('Bank Name', bkX, bky, { width: labelW });
     doc.font('Helvetica').text(':', bkX + labelW - 8, bky);
-    doc.font('Helvetica-Bold').text(bankName, valX, bky, { width: valW });
-    bky += 10;
+    doc.font('Helvetica-Bold').fontSize(9).text(bankName, valX, bky, { width: valW });
+    doc.fontSize(8);
+    bky += 11;
     doc.font('Helvetica').text('A/c No.', bkX, bky, { width: labelW });
     doc.font('Helvetica').text(':', bkX + labelW - 8, bky);
-    doc.font('Helvetica-Bold').text(bankAcct, valX, bky, { width: valW });
-    bky += 10;
+    doc.font('Helvetica-Bold').fontSize(9).text(bankAcct, valX, bky, { width: valW });
+    doc.fontSize(8);
+    bky += 11;
     doc.font('Helvetica').text('Branch & IFS Code', bkX, bky, { width: labelW });
     doc.font('Helvetica').text(':', bkX + labelW - 8, bky);
     const branchLbl = (bankName.split('-')[1] || bankName).trim();
-    doc.font('Helvetica-Bold').text(`${branchLbl} & ${bankIfsc}`, valX, bky, { width: valW });
-    bky += 14;
+    doc.font('Helvetica-Bold').fontSize(9).text(`${branchLbl} & ${bankIfsc}`, valX, bky, { width: valW });
+    doc.fontSize(8);
+    bky += 15;
     // Horizontal line above "for COMPANY NAME" — separates bank details from signatory section.
     // Drawn only in the right cell (bank details column), not across the Declaration block.
     doc.lineWidth(0.5).moveTo(rightX, bky - 2).lineTo(x0 + W, bky - 2).stroke();

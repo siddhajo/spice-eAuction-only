@@ -29,6 +29,12 @@ function _loadSettings(db) {
   try { return require('./company-config').getSettingsFlat(db); }
   catch(_) { return {}; }
 }
+// Heading on the Collection report — Settings → Invoice Settings →
+// "Collection Report Title". Blank falls back to the original COLLECTION.
+function collectionTitle(db) {
+  const t = String((_loadSettings(db) || {}).collection_report_title || '').trim();
+  return t || 'COLLECTION';
+}
 
 // ── Number formatting ────────────────────────────────────────
 // fmtMoney / fmtQty / fmtPrice come from report-formatters.js (Indian comma
@@ -1006,7 +1012,7 @@ async function collectionXlsx(db, auctionId) {
   const companyHeader = getCompanyHeader(db);
   writeXlsxCompanyHeader(wb, ws, companyHeader, {
     colCount: 5,
-    title: 'COLLECTION',
+    title: collectionTitle(db),
     metaLines: [
       `e-AUCTION No: ${auction.ano}`,
       `Date: ${fmtDateDMY(auction.date)}`,
@@ -1166,7 +1172,7 @@ async function collectionPdf(db, auctionId) {
     // trade meta right-aligned. The page number changes per page.
     const afterY = drawCompanyHeader(doc, companyHeader, {
       x: m, y: m, width: usableW,
-      title: 'COLLECTION',
+      title: collectionTitle(db),
       metaLines: [
         `e-AUCTION No: ${auction.ano}`,
         `Date: ${fmtDateDMY(auction.date)}`,
