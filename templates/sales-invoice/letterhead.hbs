@@ -65,6 +65,11 @@
   .items td { font-size: 8pt; }
   .grand td { font-size: 12pt; font-weight: bold; }
   .foot td { font-size: 8pt; }
+  /* Bank details are what the buyer pays into — boxed, bold and a size up
+     so they read clearly through the watermark. */
+  .bank { display: inline-block; border: 1pt solid #000; padding: 3pt 10pt;
+          font-size: 10pt; font-weight: bold; line-height: 1.35; text-align: center; }
+  .bank .bank-h { font-size: 10.5pt; text-decoration: underline; margin-bottom: 1pt; }
   /* ── Repeating page header ───────────────────────────────────────────────
      The letterhead, the title strip and the two party boxes must appear at the
      top of EVERY page, not just page 1. The document therefore sits in
@@ -270,10 +275,12 @@
     <tr>
       <td class="c" style="position:relative">
         {{#if bank}}
-        <div class="b">Bank Details</div>
-        <div>{{bank.name}}</div>
-        <div>A/C# {{bank.acct}}</div>
-        <div>IFSC: {{bank.ifsc}}</div>
+        <div class="bank">
+          <div class="bank-h">Bank Details</div>
+          <div>{{bank.name}}</div>
+          <div>A/C# {{bank.acct}}</div>
+          <div>IFSC: {{bank.ifsc}}</div>
+        </div>
         {{/if}}
         <div class="b" style="position:absolute; right:4pt; top:0">For {{forCompany}}</div>
       </td>

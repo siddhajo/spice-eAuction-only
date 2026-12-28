@@ -283,10 +283,12 @@
       </td>
       <td style="width:50%" class="sig">
         {{#if bank}}
-        <div class="muted">Company's Bank Details</div>
-        <div class="muted">Bank Name&nbsp;: <span class="bold">{{bank.name}}</span></div>
-        <div class="muted">A/c No.&nbsp;: <span class="bold">{{bank.acct}}</span></div>
-        <div class="muted">Branch &amp; IFS Code&nbsp;: <span class="bold">{{bank.ifsc}}</span></div>
+        <div style="border:1pt solid #000; padding:3pt 5pt; font-size:9.5pt; font-weight:bold; line-height:1.35">
+          <div style="text-decoration:underline">Company's Bank Details</div>
+          <div>Bank Name&nbsp;: {{bank.name}}</div>
+          <div>A/c No.&nbsp;: {{bank.acct}}</div>
+          <div>Branch &amp; IFS Code&nbsp;: {{bank.ifsc}}</div>
+        </div>
         {{/if}}
         <div class="right bold" style="margin-top:10pt">for {{forCompany}}</div>
         <div class="right muted" style="margin-top:34pt">Authorised Signatory</div>
