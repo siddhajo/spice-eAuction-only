@@ -12660,7 +12660,10 @@ const DataTable = (function(){
         return `<td><strong>${out}</strong></td>`;
       }
       if (!c.numeric) return '<td></td>';
-      const sum = rows.reduce((a,r) => a + (Number(getValue(r,c))||0), 0);
+      // c.totalValue(row) → what the row adds to the total, when that differs
+      // from what it displays (Merchants register: a receipt row restates its
+      // invoice's qty and balance, which must not be counted again).
+      const sum = rows.reduce((a,r) => a + (Number(c.totalValue ? c.totalValue(r) : getValue(r,c))||0), 0);
       const fmt = c.fmt ? c.fmt(sum) : sum.toLocaleString('en-IN',{maximumFractionDigits:2});
       return `<td class="num"><strong>${fmt}</strong></td>`;
     }).join('');
@@ -51740,8 +51743,12 @@ function regColumns(type){
     { key:'tno', label:'TNo', sort:'text' },
     { key:'invo', label:'Invo', sort:'text' },
     { key:'recp', label:'Recp', sort:'text' },
-    { key:'qty', label:'Qty', sort:'number', numeric:true, fmt:regFmtNum(3) },
-    { key:'invoice', label:'Invoice', sort:'number', numeric:true, fmt:regFmtNum(2) },
+    // A receipt row repeats its invoice's Qty and shows the balance still due
+    // in Invoice — display only; the totals count invoice rows.
+    { key:'qty', label:'Qty', sort:'number', numeric:true, fmt:regFmtNum(3),
+      totalValue:(r)=> r.kind === 'receipt' ? 0 : r.qty },
+    { key:'invoice', label:'Invoice', sort:'number', numeric:true, fmt:regFmtNum(2),
+      totalValue:(r)=> r.kind === 'receipt' ? 0 : r.invoice },
     { key:'receipt', label:'Receipt', sort:'number', numeric:true, fmt:regFmtNum(2) },
   ];
   // Pending Sales Invoices — proforma drafts awaiting their original. Same

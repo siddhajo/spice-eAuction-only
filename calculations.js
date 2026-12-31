@@ -3081,14 +3081,55 @@ function getSellerRegister(db, opts = {}) {
 
 // Merchant Register ("MERCHANTS INDIVIDUAL") — sales invoices to the buyer,
 // one row per invoice. DATE | TNo | INVO | RECP | QTY | INVOICE | RECEIPT.
+//
+// Since 2026-12-31 (user request) every receipt taken on the Receipts screen
+// (buyer_receipts) is a row of its own too, dated the day the money came in:
+//   ABSAL SPICES 01/09/2026 14 50 —     386.800 13,14,264.00         0.00
+//   ABSAL SPICES 30/09/2026 14 50 RC-1  386.800  1,14,264.00 12,00,000.00
+// The receipt row repeats the invoice's TNo / INVO / QTY, carries the receipt
+// number in RECP, and its INVOICE cell is what is STILL DUE on that invoice
+// after this receipt (the user's layout). Those two cells are a restatement,
+// not new business, so the party's Total Qty and Total Invoice count invoice
+// rows only — Closing Balance stays invoices − receipts.
+//
+// Which invoice a receipt belongs to is decided by auction-reports
+// getReceiptRows — the Receipts screen's own matcher (proforma number carried
+// to the original, sale series, buyer) — so the register can never hang a
+// receipt on a different invoice than the screen shows it against. A receipt
+// whose invoice is still a pending proforma has no row here (the register
+// lists originals only); it appears once the original is raised.
+function _merchantReceiptsByInvoice(db) {
+  let aids = [];
+  try { aids = db.all('SELECT DISTINCT auction_id AS aid FROM buyer_receipts').map(r => r.aid); }
+  catch (_) { return null; }                       // table not there yet
+  if (!aids.length) return null;
+  const { getReceiptRows } = require('./auction-reports');
+  const out = new Map();
+  for (const aid of aids) {
+    let rows = [];
+    try { rows = getReceiptRows(db, aid).rows || []; } catch (_) { rows = []; }
+    for (const r of rows) {
+      if (r.is_proforma || !(r.entries && r.entries.length)) continue;
+      const k = `${aid}|${String(r.sale || '').trim().toUpperCase()}|${String(r.key && r.key.buyer_key || '')}|${r.invo_no}`;
+      out.set(k, { inv_amount: Number(r.inv_amount) || 0, entries: r.entries });
+    }
+  }
+  return out;
+}
 function getMerchantRegister(db, opts = {}) {
+  const receiptsBy = _merchantReceiptsByInvoice(db);
+  // With receipts in play the date range is applied per ROW below, not to the
+  // invoice query: a September receipt against an August invoice belongs in a
+  // September register even though its invoice does not.
+  const ranged = !!(opts.from && opts.to);
   let q = `SELECT i.buyer1 AS party, i.gstin AS gstin,
       UPPER(TRIM(COALESCE(i.gstin,''))) AS party_key,
       i.ano AS tno, i.date AS date,
-      i.invo AS invo, '' AS recp, i.qty AS qty, i.tot AS invoice, 0 AS receipt
+      i.invo AS invo, '' AS recp, i.qty AS qty, i.tot AS invoice, 0 AS receipt,
+      i.auction_id AS _aid, i.sale AS _sale, UPPER(TRIM(COALESCE(i.buyer,''))) AS _buyer
     FROM invoices i WHERE 1=1 AND COALESCE(i.is_proforma,0) = 0`;
   const params = [];
-  if (opts.from && opts.to) { q += ' AND i.date BETWEEN ? AND ?'; params.push(opts.from, opts.to); }
+  if (ranged && !receiptsBy) { q += ' AND i.date BETWEEN ? AND ?'; params.push(opts.from, opts.to); }
   if (opts.party) { q += ' AND UPPER(TRIM(i.buyer1)) = UPPER(?)'; params.push(String(opts.party).trim()); }
   // Merchants get the namesake treatment too, but invoices carry no buyer FK —
   // the identity available on the row is the trade name + GSTIN, and two real
@@ -3101,11 +3142,50 @@ function getMerchantRegister(db, opts = {}) {
     params.push(String(opts.gstin).trim().toUpperCase());
   }
   q += " ORDER BY i.buyer1, i.gstin, i.date, i.ano, CAST(NULLIF(i.invo,'') AS INTEGER), i.invo";
-  const rows = db.all(q, params).map(r => ({ ...r, date: _ddmmyyyy(r.date) }));
+  const invRows = db.all(q, params);
+  const strip = ({ _aid, _sale, _buyer, _iso, ...rest }) => rest;
+  let rows;
+  if (!receiptsBy) {
+    rows = invRows.map(r => strip({ ...r, kind: 'invoice', date: _ddmmyyyy(r.date) }));
+  } else {
+    const inRange = (iso) => !ranged || (String(iso || '') >= opts.from && String(iso || '') <= opts.to);
+    const all = [];
+    invRows.forEach((r, seq) => {
+      all.push({ ...r, kind: 'invoice', _iso: String(r.date || ''), _seq: seq, _sub: 0 });
+      const hit = receiptsBy.get(`${r._aid}|${String(r._sale || '').trim().toUpperCase()}|${r._buyer}|${String(r.invo || '').trim()}`);
+      if (!hit) return;
+      let paid = 0;
+      hit.entries.forEach((e, n) => {
+        paid += Number(e.amount) || 0;
+        all.push({
+          party: r.party, gstin: r.gstin, party_key: r.party_key,
+          tno: r.tno, date: e.rdate, invo: r.invo, recp: e.receipt_no || '',
+          qty: r.qty,
+          invoice: Math.round((hit.inv_amount - paid) * 100) / 100,
+          receipt: Number(e.amount) || 0,
+          kind: 'receipt', receipt_id: e.id,
+          _iso: String(e.rdate || ''), _seq: seq, _sub: n + 1,
+        });
+      });
+    });
+    // Party first (the SQL order), then by date so a receipt sits where it
+    // happened in the ledger; on the same day the invoice comes first.
+    const pk = (r) => `${r.party || ''}\u0000${r.gstin || ''}`;
+    const firstSeq = new Map();
+    all.forEach(r => { const k = pk(r); if (!firstSeq.has(k)) firstSeq.set(k, r._seq); });
+    rows = all
+      .filter(r => inRange(r._iso))
+      .sort((a, b) => (firstSeq.get(pk(a)) - firstSeq.get(pk(b)))
+        || (a._iso < b._iso ? -1 : a._iso > b._iso ? 1 : 0)
+        || ((a.kind === 'receipt') - (b.kind === 'receipt'))
+        || (a._seq - b._seq) || (a._sub - b._sub))
+      .map(r => { const { _seq, _sub, ...x } = r; return strip({ ...x, date: _ddmmyyyy(r.date) }); });
+  }
   const parties = _groupRegister(rows, (rs) => {
-    const invoice = _sum(rs, 'invoice');
+    const inv = rs.filter(r => r.kind !== 'receipt');
+    const invoice = _sum(inv, 'invoice');
     const receipt = _sum(rs, 'receipt');
-    return { qty: _sum(rs, 'qty'), invoice, receipt, closing: invoice - receipt };
+    return { qty: _sum(inv, 'qty'), invoice, receipt, closing: invoice - receipt };
   });
   return { kind: 'merchant', parties };
 }

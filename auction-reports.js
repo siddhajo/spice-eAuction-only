@@ -1152,6 +1152,8 @@ function getReceiptRows(db, auctionId) {
       balance,
       status:     received <= 0 ? 'pending' : (balance > 0.5 ? 'part' : 'paid'),
       sale:       r.sale || '',
+      // The bare original number — the Merchants register keys receipts on it.
+      invo_no:    String(r.invo || '').trim(),
       is_proforma: r.is_proforma ? 1 : 0,
       // What the client posts back to record a receipt against this row.
       key: { buyer_key: buyerKey, sale: ref.sale, ref_type: ref.ref_type, ref_no: ref.ref_nos[0] },
