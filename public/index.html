@@ -5357,6 +5357,12 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></svg>
           Payments
         </button>
+        <!-- Payments → Receipts: invoice-wise money due from buyers. Needs a
+             generated invoice, hence stage 3 (same gate as Sales Invoices). -->
+        <button class="side-item" data-tab="receipts" data-min-stage="3" onclick="go('receipts')">
+          <svg viewBox="0 0 24 24"><path d="M4 2h16v20l-3-2-3 2-2-2-2 2-3-2-3 2z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+          Receipts
+        </button>
       </div>
       <div class="side-group">
         <div class="side-group-lbl">Reports &amp; Exports</div>
@@ -8767,6 +8773,78 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
     </div>
 
     <!-- LORRY REPORTS -->
+    <!-- Payments → Receipts. One row per sales invoice of the trade, the
+         same rows the Collection report prints (GET /api/receipts/:aid). -->
+    <div class="tc" id="tc-receipts">
+      <div class="card">
+        <h2>Receipts
+          <span style="font-weight:400;font-size:12px;color:var(--text3)">Invoice-wise amounts due from buyers, what has been received, and the balance</span>
+        </h2>
+        <div id="rcpt-kpis" class="kpi-grid" style="grid-template-columns:repeat(3,1fr);margin-bottom:14px;display:none">
+          <div class="kpi"><div class="kpi-label">Invoiced</div><div class="kpi-value" id="rcpt-kpi-inv" style="font-size:22px">₹0</div><div class="kpi-meta" id="rcpt-kpi-inv-meta"></div></div>
+          <div class="kpi cardamom"><div class="kpi-label">Received</div><div class="kpi-value" id="rcpt-kpi-rcv" style="font-size:22px">₹0</div><div class="kpi-meta" id="rcpt-kpi-rcv-meta"></div></div>
+          <div class="kpi chili"><div class="kpi-label">Balance</div><div class="kpi-value" id="rcpt-kpi-bal" style="font-size:22px">₹0</div><div class="kpi-meta" id="rcpt-kpi-bal-meta"></div></div>
+        </div>
+        <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center">
+          <select id="rcpt-auction" onchange="loadReceipts()" style="padding:0 14px;height:38px;border:1px solid var(--border);border-radius:8px;background:#fff;font-size:13px;font-weight:500;min-width:180px"></select>
+          <input type="search" id="rcpt-search" placeholder="Search invoice no, trade name or name…" oninput="renderReceipts()" style="padding:0 12px;height:38px;border:1px solid var(--border);border-radius:8px;background-color:#fff;font-size:13px;min-width:240px;flex:1;max-width:320px">
+          <select id="rcpt-status" onchange="renderReceipts()" title="Filter by payment status" style="padding:0 12px;height:38px;border:1px solid var(--border);border-radius:8px;background:#fff;font-size:13px;font-weight:500;min-width:150px">
+            <option value="all">All invoices</option>
+            <option value="due">Balance due</option>
+            <option value="pending">Nothing received</option>
+            <option value="part">Part received</option>
+            <option value="paid">Fully received</option>
+          </select>
+          <button class="btn btn-a" onclick="downloadReceiptsXlsx()" style="height:38px;padding:0 16px;font-weight:600;margin-left:auto">Excel (XLSX)</button>
+        </div>
+        <!-- The list scrolls inside its own box; the coloured header sticks to
+             the top and the highlighted totals row to the bottom, so both stay
+             in view however long the trade is. --spice-* tokens follow the
+             theme and dark mode. -->
+        <style>
+          #rcpt-scroll{max-height:calc(100vh - 480px);min-height:240px;overflow:auto;border:1px solid var(--border);border-radius:10px}
+          #rcpt-table{border-collapse:separate;border-spacing:0;margin:0}
+          #rcpt-table thead th{position:sticky;top:0;z-index:2;background:var(--spice-cardamom);color:#fff;font-weight:700;border-bottom:0}
+          #rcpt-table tfoot td{position:sticky;bottom:0;z-index:2;background:var(--spice-saffron-lt);color:var(--spice-saffron-dk);font-weight:800;border-top:2px solid var(--spice-saffron);border-left:0;border-right:0;box-shadow:0 -3px 6px rgba(0,0,0,.06)}
+        </style>
+        <div id="rcpt-scroll">
+          <table id="rcpt-table" style="width:100%">
+            <thead><tr>
+              <th>Invno</th><th>TradeName</th><th>Name</th>
+              <th style="text-align:right">Quantity</th><th style="text-align:right">InvAmount</th>
+              <th style="text-align:right">Received</th><th style="text-align:right">Balance</th><th></th>
+            </tr></thead>
+            <tbody id="rcpt-body"></tbody>
+            <tfoot id="rcpt-foot"></tfoot>
+          </table>
+        </div>
+        <div id="rcpt-orphans" style="display:none;margin-top:12px;padding:10px 12px;background:var(--spice-saffron-lt);border-radius:8px;font-size:12px;color:var(--text2)"></div>
+      </div>
+    </div>
+
+    <!-- Receive money against one invoice: entry form + the receipts already
+         taken on it (each deletable). -->
+    <div class="modal-bg" id="rcpt-modal"><div class="modal" style="max-width:560px">
+      <h2>Receive Payment</h2>
+      <div id="rcpt-m-head" style="font-size:13px;color:var(--text2);margin-bottom:12px"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="fg" style="margin:0"><label>Date received *</label><input type="date" id="rcpt-m-date" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px"></div>
+        <div class="fg" style="margin:0"><label>Amount received (₹) *</label><input type="number" id="rcpt-m-amount" step="0.01" min="0" inputmode="decimal" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px;text-align:right"></div>
+        <div class="fg" style="margin:0"><label>Mode</label>
+          <select id="rcpt-m-mode" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px;background:#fff">
+            <option>NEFT</option><option>RTGS</option><option>UPI</option><option>Cheque</option><option>DD</option><option>Cash</option><option>Other</option>
+          </select></div>
+        <div class="fg" style="margin:0"><label>Reference (UTR / cheque no)</label><input type="text" id="rcpt-m-ref" maxlength="80" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px"></div>
+        <div class="fg" style="margin:0;grid-column:1/-1"><label>Note</label><input type="text" id="rcpt-m-note" maxlength="200" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px"></div>
+      </div>
+      <div id="rcpt-m-err" style="display:none;color:var(--spice-chili);font-size:12.5px;margin-top:8px;font-weight:600"></div>
+      <div id="rcpt-m-list" style="margin-top:14px"></div>
+      <div class="actions">
+        <button class="btn btn-o" onclick="hideModal('rcpt-modal')">Close</button>
+        <button class="btn btn-g needs-lot-write" id="rcpt-m-save" onclick="saveReceiptEntry()" style="font-weight:600">Save Receipt</button>
+      </div>
+    </div></div>
+
     <div class="tc" id="tc-lorry">
       <div class="card">
         <h2>Lorry Reports
@@ -14965,6 +15043,7 @@ const NAV_GROUPS = [
           // to the lots that carry one (lot-wise screen only — the classic
           // seller-wise screen shows advances as a column, not a filter).
           { key:'pay-adv',  tab:'payments', label:'Advances', advances:true },
+          { key:'pay-rcpt', tab:'receipts', label:'Receipts' },
       ]},
     ]},
   { id:'reports', label:'Reports &amp; Exports',
@@ -15252,7 +15331,7 @@ function go(tab){
   }
   const loaders={hub:loadHub,dash:loadStats,insights:loadInsights,pertrade:loadPerTradeBreakdown,auctionmgr:loadAuctionManager,amreports:loadAmReports,settings:loadSettings,formulas:loadFormulas,fixdata:loadFixData,lotentry:loadLotEntry,users:()=>{loadUsers();loadLoginHistory();_auditPage=1;loadAuditLog();},portalaccess:loadPortalAccess,reports:loadReports,traders:()=>{_clearMasterSearch('traders-search');return searchTraders('')},buyers:()=>{_clearMasterSearch('buyers-search');return searchBuyers('')},birthdays:loadBirthdays,reminders:loadReminders,godown:loadGodown,'delivery-chalan':loadDeliveryChalan,
     auctions:loadAuctions,reassignreqs:loadReassignRequests,lotalloc:loadLotAllocation,lots:loadLotAuctions,invoices:loadInvAuctions,preinvoice:loadPreInvoice,purchases:loadPurAuctions,
-    payments:loadPayAuctions,exports:loadExpAuctions,tds:()=>{},lorry:loadLorryAuctions,
+    payments:loadPayAuctions,receipts:loadReceiptAuctions,exports:loadExpAuctions,tds:()=>{},lorry:loadLorryAuctions,
     bills:loadBillAuctions,debit:loadDnAuctions,debitplanter:loadDnpAuctions,journals:loadJournalDefault,registers:loadRegisterDefault,tally:loadTallyAuctions,
     spicesboard:loadSpiceBoard,pricecheck:loadPriceCheckAuctions,priceentry:loadPriceEntry,
     backup:()=>{
@@ -36996,6 +37075,151 @@ function loadExpAuctions(){
 }
 
 // ── Lorry Reports ─────────────────────────────────────────
+// ── Payments → Receipts ─────────────────────────────────────────
+// Rows: GET /api/receipts/:aid (the Collection register's invoices, each with
+// received + balance from buyer_receipts). Receiving money opens #rcpt-modal.
+let _rcptData = null, _rcptRow = null;
+const _rcptMoney = v => '₹' + fmtI(Number(v)||0, 2);
+function _rcptToday(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function loadReceiptAuctions(){ return fillAucSelect('rcpt-auction').then(()=>loadReceipts()); }
+async function loadReceipts(){
+  const aid = document.getElementById('rcpt-auction')?.value;
+  const body = document.getElementById('rcpt-body');
+  if(!body) return;
+  const msg = t => { body.innerHTML=`<tr><td colspan="8" style="text-align:center;color:var(--text3);padding:18px">${t}</td></tr>`; document.getElementById('rcpt-foot').innerHTML=''; };
+  if(!aid){ _rcptData=null; document.getElementById('rcpt-kpis').style.display='none'; msg('Select an auction'); return; }
+  msg('Loading…');
+  try{ _rcptData = await j(`/api/receipts/${aid}`); }
+  catch(e){ _rcptData=null; msg(esc(e.message||String(e))); return; }
+  renderReceipts();
+}
+function renderReceipts(){
+  const body = document.getElementById('rcpt-body'), foot = document.getElementById('rcpt-foot');
+  if(!body || !_rcptData) return;
+  const T = _rcptData.totals || {};
+  document.getElementById('rcpt-kpis').style.display = (_rcptData.rows||[]).length ? '' : 'none';
+  document.getElementById('rcpt-kpi-inv').textContent = _rcptMoney(T.inv_amount);
+  document.getElementById('rcpt-kpi-inv-meta').textContent = `${T.count||0} invoice${T.count===1?'':'s'}`;
+  document.getElementById('rcpt-kpi-rcv').textContent = _rcptMoney(T.received);
+  document.getElementById('rcpt-kpi-rcv-meta').textContent = `${T.paid||0} fully · ${T.part||0} part received`;
+  document.getElementById('rcpt-kpi-bal').textContent = _rcptMoney(T.balance);
+  document.getElementById('rcpt-kpi-bal-meta').textContent = `${(T.pending||0)+(T.part||0)} invoice${((T.pending||0)+(T.part||0))===1?'':'s'} with balance`;
+  const q = String(document.getElementById('rcpt-search')?.value||'').trim().toLowerCase();
+  const st = document.getElementById('rcpt-status')?.value || 'all';
+  const all = _rcptData.rows||[];
+  const rows = all.map((r,i)=>({r,i})).filter(({r}) =>
+    (!q || [r.invno,r.trade_name,r.name].some(v=>String(v||'').toLowerCase().includes(q)))
+    && (st==='all' || (st==='due' ? r.status!=='paid' : r.status===st)));
+  if(!rows.length){
+    body.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text3);padding:18px">${all.length?'No invoice matches the filter':'No sales invoices for this auction yet'}</td></tr>`;
+    foot.innerHTML='';
+  } else {
+    const badge = s => s==='paid' ? '<span style="font-size:10.5px;font-weight:700;color:#15803d">✓ Received</span>'
+      : s==='part' ? '<span style="font-size:10.5px;font-weight:700;color:#B45309">Part</span>' : '';
+    body.innerHTML = rows.map(({r,i}) => `<tr>
+      <td>${esc(r.invno)}${r.is_proforma?' <span title="Proforma — not yet raised" style="font-size:10px;color:var(--text3)">(PF)</span>':''}</td>
+      <td>${esc(r.trade_name)}</td><td>${esc(r.name)}</td>
+      <td style="text-align:right">${fmtI(r.quantity,3)}</td>
+      <td style="text-align:right">${fmtI(r.inv_amount,2)}</td>
+      <td style="text-align:right">${r.received?fmtI(r.received,2):'—'}</td>
+      <td style="text-align:right;font-weight:600;color:${r.balance>0.005?'var(--spice-chili,#b91c1c)':'#15803d'}">${fmtI(r.balance,2)}</td>
+      <td style="white-space:nowrap;text-align:right">${badge(r.status)}
+        <button class="btn btn-compact ${r.status==='paid'?'btn-o':'btn-g'}" style="margin-left:6px" onclick="openReceiptModal(${i})">${r.status==='paid'?'View':'Receive'}</button></td></tr>`).join('');
+    const sum = k => rows.reduce((a,{r})=>a+(Number(r[k])||0),0);
+    foot.innerHTML = `<tr style="font-weight:700"><td colspan="3" style="text-align:right">Total (${rows.length} invoice${rows.length===1?'':'s'})</td>
+      <td style="text-align:right">${fmtI(sum('quantity'),3)}</td><td style="text-align:right">${fmtI(sum('inv_amount'),2)}</td>
+      <td style="text-align:right">${fmtI(sum('received'),2)}</td><td style="text-align:right">${fmtI(sum('balance'),2)}</td><td></td></tr>`;
+  }
+  requestAnimationFrame(fitReceiptsScroll);
+  const orph = _rcptData.orphans||[], oEl = document.getElementById('rcpt-orphans');
+  if(orph.length){
+    oEl.style.display='';
+    oEl.innerHTML = `<strong>${orph.length} receipt${orph.length===1?'':'s'} no longer match an invoice</strong> (the invoice was reverted or re-numbered): `
+      + orph.map(e=>`${esc(e.invno_label||e.ref_no)} · ${esc(e.buyer_key)} · ${_rcptMoney(e.amount)} on ${esc(fmtD(e.rdate))}`
+      + ` <button class="btn btn-o btn-compact needs-delete" onclick="deleteReceiptEntry(${e.id})">Delete</button>`).join(' &nbsp;|&nbsp; ');
+  } else { oEl.style.display='none'; oEl.innerHTML=''; }
+}
+// Fit the scroll box to the space left below it in the window, so the sticky
+// totals row is always on screen (the KPIs/filters above vary in height).
+function fitReceiptsScroll(){
+  const box = document.getElementById('rcpt-scroll');
+  if(!box || !box.offsetParent) return;
+  const top = box.getBoundingClientRect().top + window.scrollY;
+  box.style.maxHeight = Math.max(240, window.innerHeight - (top - window.scrollY) - 24) + 'px';
+}
+window.addEventListener('resize', () => { if(window._currentTab === 'receipts') fitReceiptsScroll(); });
+function openReceiptModal(i){
+  const r = (_rcptData && _rcptData.rows||[])[i]; if(!r) return;
+  _rcptRow = r;
+  document.getElementById('rcpt-m-head').innerHTML =
+    `Invoice <strong>${esc(r.invno)}</strong> · ${esc(r.trade_name||r.name)}<br>`
+    + `Invoice amount <strong>${_rcptMoney(r.inv_amount)}</strong> · Received <strong>${_rcptMoney(r.received)}</strong> · Balance <strong style="color:${r.balance>0.005?'var(--spice-chili,#b91c1c)':'#15803d'}">${_rcptMoney(r.balance)}</strong>`;
+  document.getElementById('rcpt-m-date').value = _rcptToday();
+  document.getElementById('rcpt-m-amount').value = r.balance>0 ? r.balance.toFixed(2) : '';
+  document.getElementById('rcpt-m-ref').value = '';
+  document.getElementById('rcpt-m-note').value = '';
+  const err = document.getElementById('rcpt-m-err'); err.style.display='none'; err.textContent='';
+  const paid = r.balance <= 0.005;
+  ['rcpt-m-date','rcpt-m-amount','rcpt-m-mode','rcpt-m-ref','rcpt-m-note'].forEach(id=>document.getElementById(id).disabled=paid);
+  document.getElementById('rcpt-m-save').style.visibility = paid ? 'hidden' : '';
+  const list = document.getElementById('rcpt-m-list');
+  list.innerHTML = (r.entries||[]).length
+    ? `<div style="font-size:12px;font-weight:700;color:var(--text2);margin-bottom:6px">Receipts on this invoice</div>
+       <table style="width:100%;font-size:12.5px"><thead><tr><th>Date</th><th style="text-align:right">Amount</th><th>Mode</th><th>Reference</th><th>By</th><th></th></tr></thead><tbody>`
+      + r.entries.map(e=>`<tr><td>${esc(fmtD(e.rdate))}</td><td style="text-align:right">${fmtI(e.amount,2)}</td><td>${esc(e.mode||'')}</td>
+          <td>${esc(e.reference||'')}${e.note?`<div style="color:var(--text3);font-size:11px">${esc(e.note)}</div>`:''}</td><td>${esc(e.created_by||'')}</td>
+          <td><button class="btn btn-o btn-compact needs-delete" onclick="deleteReceiptEntry(${e.id})">Delete</button></td></tr>`).join('')
+      + '</tbody></table>'
+    : '<div style="font-size:12px;color:var(--text3)">Nothing received against this invoice yet.</div>';
+  showModal('rcpt-modal');
+  if(!paid) setTimeout(()=>{ const a=document.getElementById('rcpt-m-amount'); a.focus(); a.select(); }, 50);
+}
+async function saveReceiptEntry(){
+  const r = _rcptRow; if(!r) return;
+  const aid = document.getElementById('rcpt-auction')?.value;
+  const err = document.getElementById('rcpt-m-err');
+  const show = m => { err.textContent=m; err.style.display=''; };
+  const amount = Number(document.getElementById('rcpt-m-amount').value);
+  const rdate = document.getElementById('rcpt-m-date').value;
+  if(!(amount>0)) return show('Enter the amount received.');
+  if(!rdate) return show('Enter the date the money was received.');
+  if(amount > r.balance + 0.005) return show(`Amount is more than the balance ${_rcptMoney(r.balance)}.`);
+  const btn = document.getElementById('rcpt-m-save'); btn.disabled = true;
+  try{
+    const res = await fetch(B+`/api/receipts/${aid}/entries`, { method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+T},
+      body: JSON.stringify({ key:r.key, amount, rdate,
+        mode: document.getElementById('rcpt-m-mode').value,
+        reference: document.getElementById('rcpt-m-ref').value,
+        note: document.getElementById('rcpt-m-note').value }) });
+    const d = await res.json().catch(()=>({}));
+    if(!res.ok) return show(d.error || 'Could not save the receipt.');
+    hideModal('rcpt-modal');
+    toast(`Receipt of ${_rcptMoney(amount)} saved for invoice ${r.invno}`);
+    await loadReceipts();
+  } finally { btn.disabled = false; }
+}
+async function deleteReceiptEntry(id){
+  if(!confirm('Delete this receipt? The amount goes back onto the invoice balance.')) return;
+  const res = await fetch(B+`/api/receipts/entries/${id}`, { method:'DELETE', headers:{'Authorization':'Bearer '+T} });
+  const d = await res.json().catch(()=>({}));
+  if(!res.ok){ toast(d.error || 'Could not delete the receipt'); return; }
+  hideModal('rcpt-modal');
+  toast('Receipt deleted');
+  await loadReceipts();
+}
+async function downloadReceiptsXlsx(){
+  const aid = document.getElementById('rcpt-auction')?.value;
+  if(!aid){ toast('Select an auction first'); return; }
+  await withOverlay('Generating Receipts (XLSX)…', async () => {
+    const r = await fetch(B+`/api/receipts/${aid}/xlsx`,{headers:{'Authorization':'Bearer '+T}});
+    if(!r.ok){ let m='Receipts export failed'; try{const e=await r.json(); if(e.error) m=e.error;}catch(_){} toast(m); return; }
+    const blob = await r.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = filenameFromResponse(r, `Receipts_${anoForAid(aid)||aid}.xlsx`); a.click();
+    URL.revokeObjectURL(a.href);
+  });
+}
 function loadLorryAuctions(){
   fillAucSelect('lorry-auction');
   fillLorryReportSelect();

@@ -1103,6 +1103,109 @@ async function collectionXlsx(db, auctionId) {
   return wb.xlsx.writeBuffer();
 }
 
+// ── RECEIPTS (Payments → Receipts) ────────────────────────────────────────
+// The money to be RECEIVED from buyers for a trade: one row per sales invoice,
+// headed Invno | TradeName | Name | Quantity | InvAmount. Rows are the
+// Collection register's own (getCollectionRows), so the two never disagree on
+// which invoices exist, which number the buyer holds, or what each is worth.
+const RECEIPT_HEADERS = ['Invno', 'TradeName', 'Name', 'Quantity', 'InvAmount', 'Received', 'Balance'];
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+// Which document a register row is, in the terms a receipt is stored under.
+// A row that prints proforma number(s) is the PF document(s) — several drafts
+// can fold into one original, so a receipt taken against any of them counts.
+function receiptRefOf(r) {
+  const pf = String(r.proforma_invo || '').split(',').map(x => x.trim()).filter(Boolean);
+  return pf.length
+    ? { ref_type: 'PF', ref_nos: pf, sale: r.sale || '' }
+    : { ref_type: 'IN', ref_nos: [String(r.invo || '').trim()], sale: r.sale || '' };
+}
+function receiptMatches(ref, buyerKey, e) {
+  if (String(e.buyer_key || '') !== buyerKey || e.ref_type !== ref.ref_type) return false;
+  if (!ref.ref_nos.includes(String(e.ref_no || '').trim())) return false;
+  // An original billed directly is only unique within its sale series.
+  return ref.ref_type === 'PF' || String(e.sale || '') === String(ref.sale || '');
+}
+function getReceiptRows(db, auctionId) {
+  let entries = [];
+  try {
+    entries = db.all(`SELECT id, buyer_key, sale, ref_type, ref_no, invno_label, amount, rdate, mode,
+                             reference, note, created_by, created_at
+                        FROM buyer_receipts WHERE auction_id = ? ORDER BY rdate, id`, [auctionId]);
+  } catch (_) { entries = []; }
+  const used = new Set();
+  const rows = getCollectionRows(db, auctionId).map(r => {
+    const ref = receiptRefOf(r);
+    const buyerKey = r.buyer_key || '';
+    const mine = entries.filter(e => !used.has(e.id) && receiptMatches(ref, buyerKey, e));
+    mine.forEach(e => used.add(e.id));
+    const inv = Number(r.value) || 0;
+    const received = r2(mine.reduce((a, e) => a + (Number(e.amount) || 0), 0));
+    const balance = r2(inv - received);
+    return {
+      invno:      r.invo_label || `${r.sale || ''} ${r.invo || ''}`.trim(),
+      trade_name: r.trade_name || '',
+      name:       r.buyer_name || '',
+      quantity:   Number(r.qty) || 0,
+      inv_amount: inv,
+      received,
+      balance,
+      status:     received <= 0 ? 'pending' : (balance > 0.5 ? 'part' : 'paid'),
+      sale:       r.sale || '',
+      is_proforma: r.is_proforma ? 1 : 0,
+      // What the client posts back to record a receipt against this row.
+      key: { buyer_key: buyerKey, sale: ref.sale, ref_type: ref.ref_type, ref_no: ref.ref_nos[0] },
+      entries: mine,
+    };
+  });
+  // Receipts whose invoice is no longer in the register (reverted / deleted).
+  // Never silently dropped: listed so the money is still accounted for.
+  const orphans = entries.filter(e => !used.has(e.id));
+  const totals = rows.reduce((t, r) => {
+    t.quantity += r.quantity; t.inv_amount += r.inv_amount; t.received += r.received; t.balance += r.balance;
+    return t;
+  }, { count: rows.length, quantity: 0, inv_amount: 0, received: 0, balance: 0 });
+  totals.quantity = Math.round(totals.quantity * 1000) / 1000;
+  totals.inv_amount = r2(totals.inv_amount); totals.received = r2(totals.received); totals.balance = r2(totals.balance);
+  totals.paid = rows.filter(r => r.status === 'paid').length;
+  totals.part = rows.filter(r => r.status === 'part').length;
+  totals.pending = rows.filter(r => r.status === 'pending').length;
+  return { headers: RECEIPT_HEADERS, rows, totals, orphans };
+}
+
+async function receiptsXlsx(db, auctionId) {
+  _loadDateFormat(db);
+  const auction = getAuctionHeader(db, auctionId);
+  const { rows, totals } = getReceiptRows(db, auctionId);
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Receipts');
+  ws.columns = [{ width: 14 }, { width: 30 }, { width: 24 }, { width: 14 }, { width: 18 }, { width: 18 }, { width: 18 }];
+  writeXlsxCompanyHeader(wb, ws, getCompanyHeader(db), {
+    colCount: 7,
+    title: 'RECEIPTS',
+    metaLines: [`e-AUCTION No: ${auction.ano}`, `Date: ${fmtDateDMY(auction.date)}`],
+  });
+  const head = ws.addRow(RECEIPT_HEADERS);
+  head.font = { bold: true };
+  head.eachCell(c => {
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8E4DD' } };
+    c.border = { top: { style: 'thin' }, bottom: { style: 'thin' } };
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+  });
+  for (const r of rows) {
+    const x = ws.addRow([r.invno, r.trade_name, r.name, r.quantity, r.inv_amount, r.received, r.balance]);
+    x.getCell(4).numFmt = '#,##0.000';
+    for (const c of [5, 6, 7]) x.getCell(c).numFmt = '#,##,##0.00';
+  }
+  const t = ws.addRow(['', '', 'TOTAL', totals.quantity, totals.inv_amount, totals.received, totals.balance]);
+  t.font = { bold: true };
+  t.getCell(3).alignment = { horizontal: 'right' };
+  t.getCell(4).numFmt = '#,##0.000';
+  for (const c of [5, 6, 7]) t.getCell(c).numFmt = '#,##,##0.00';
+  t.eachCell(c => { c.border = { top: { style: 'thin' }, bottom: { style: 'double' } }; });
+  try { autofitColumns(ws); } catch (_) {}
+  return wb.xlsx.writeBuffer();
+}
+
 async function collectionPdf(db, auctionId) {
   _loadDateFormat(db);
   const auction = getAuctionHeader(db, auctionId);
@@ -2374,6 +2477,9 @@ module.exports = {
   // Collection — both formats
   collectionXlsx,
   collectionPdf,
+  // Payments → Receipts (invoice-wise money due from buyers)
+  getReceiptRows,
+  receiptsXlsx,
   // Trade report — both formats. `opts.invoiceWise` switches both renderers
   // from the buyer-wise rows (from the lots) to the invoice-wise ones (the
   // documents issued) — see getInvoiceTradeReportData.

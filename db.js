@@ -1169,6 +1169,33 @@ async function initDb() {
     updated_at TEXT DEFAULT (datetime('now','localtime'))
   )`);
 
+  // ── BUYER RECEIPTS ─────────────────────────────────────────
+  // Money RECEIVED from a buyer against a sales invoice (Payments → Receipts).
+  // Many rows per invoice (part payments). The invoice is identified the way
+  // the buyer knows it, NOT by invoices.id: a proforma is replaced by its
+  // original when raised (new row, new id) but keeps printing the same PI
+  // number, so a receipt taken against the draft must still land on the
+  // original. ref_type 'PF' = proforma number (ref_no), 'IN' = an original
+  // billed directly (sale + ref_no). buyer_key = UPPER(TRIM(invoices.buyer)).
+  // See auction-reports.getReceiptRows for the matching.
+  wrapped.exec(`CREATE TABLE IF NOT EXISTS buyer_receipts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    auction_id INTEGER NOT NULL,
+    buyer_key TEXT NOT NULL,
+    sale TEXT DEFAULT '',
+    ref_type TEXT NOT NULL,
+    ref_no TEXT NOT NULL,
+    invno_label TEXT DEFAULT '',
+    amount REAL NOT NULL,
+    rdate TEXT NOT NULL,
+    mode TEXT DEFAULT '',
+    reference TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    created_by TEXT DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+  )`);
+  wrapped.exec(`CREATE INDEX IF NOT EXISTS idx_buyer_receipts_auction ON buyer_receipts(auction_id)`);
+
   // ── DELIVERY CHALLANS ISSUED ───────────────────────────────
   // One row per challan PRINTED (flag_delivery_chalan). Until this existed a
   // challan left no trace at all: the serial counter advanced and the PDF went
