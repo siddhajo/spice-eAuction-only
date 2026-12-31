@@ -1195,6 +1195,13 @@ async function initDb() {
     created_at TEXT DEFAULT (datetime('now','localtime'))
   )`);
   wrapped.exec(`CREATE INDEX IF NOT EXISTS idx_buyer_receipts_auction ON buyer_receipts(auction_id)`);
+  // Receipt number (prefix + running number, editable per receipt). Unique
+  // install-wide, case-insensitive; legacy rows from before the column carry ''.
+  try { wrapped.exec("ALTER TABLE buyer_receipts ADD COLUMN receipt_no TEXT DEFAULT ''"); } catch (_) {}
+  try { wrapped.exec("ALTER TABLE buyer_receipts ADD COLUMN updated_by TEXT DEFAULT ''"); } catch (_) {}
+  try { wrapped.exec("ALTER TABLE buyer_receipts ADD COLUMN updated_at TEXT DEFAULT ''"); } catch (_) {}
+  try { wrapped.exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_buyer_receipts_no
+                        ON buyer_receipts(UPPER(TRIM(receipt_no))) WHERE TRIM(COALESCE(receipt_no,'')) <> ''`); } catch (_) {}
 
   // ── DELIVERY CHALLANS ISSUED ───────────────────────────────
   // One row per challan PRINTED (flag_delivery_chalan). Until this existed a

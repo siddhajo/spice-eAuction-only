@@ -20282,15 +20282,22 @@ app.get('/api/invoices/preview-all/:auctionId', requireView, (req, res) => {
 // register's rows (auction-reports.getReceiptRows) so both always agree.
 app.get('/api/receipts/:auctionId(\\d+)', requireView, (req, res) => {
   try {
-    res.json(require('./auction-reports').getReceiptRows(getDb(), Number(req.params.auctionId)));
+    const db = getDb();
+    const out = require('./auction-reports').getReceiptRows(db, Number(req.params.auctionId));
+    const cfg = getSettingsFlat(db);
+    out.numbering = { prefix: _receiptPrefix(cfg), start: _receiptStart(cfg), next: nextReceiptNo(db, cfg) };
+    res.json(out);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
-app.get('/api/receipts/:auctionId(\\d+)/xlsx', requireView, async (req, res) => {
+// GET → every invoice; POST {selected:[row.sel…]} → only the ticked rows.
+app.all('/api/receipts/:auctionId(\\d+)/xlsx', requireView, async (req, res) => {
+  if (req.method !== 'GET' && req.method !== 'POST') return res.status(405).end();
   try {
     const db = getDb();
     const aid = Number(req.params.auctionId);
     const a = db.get('SELECT ano FROM auctions WHERE id = ?', [aid]) || {};
-    const buf = await require('./auction-reports').receiptsXlsx(db, aid);
+    const selected = req.method === 'POST' && req.body && Array.isArray(req.body.selected) ? req.body.selected : null;
+    const buf = await require('./auction-reports').receiptsXlsx(db, aid, selected);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="Receipts_${String(a.ano || '').trim() || 'trade'}.xlsx"`);
     res.send(Buffer.from(buf));
@@ -20302,11 +20309,31 @@ app.get('/api/receipts/:auctionId(\\d+)/xlsx', requireView, async (req, res) => 
 // The row is re-resolved here so a receipt can only land on an invoice that
 // is in the register, and never takes the invoice past fully paid.
 const RECEIPT_MODES = ['Cash', 'Cheque', 'NEFT', 'RTGS', 'UPI', 'DD', 'Other'];
+// Receipt numbering: Settings → Invoice Settings → Receipt No Prefix / Receipt
+// Starting No. Suggest max(number used under this prefix) + 1, never below the
+// starting number. Install-wide; the operator may overwrite it per receipt.
+const _receiptPrefix = cfg => String((cfg && cfg.receipt_prefix) == null ? '' : cfg.receipt_prefix).trim();
+const _receiptStart = cfg => { const n = parseInt(String((cfg && cfg.receipt_start_no) || '1').trim(), 10); return Number.isFinite(n) && n > 0 ? n : 1; };
+function nextReceiptNo(db, cfg) {
+  cfg = cfg || getSettingsFlat(db);
+  const prefix = _receiptPrefix(cfg), P = prefix.toUpperCase();
+  let max = 0;
+  for (const r of db.all(`SELECT receipt_no FROM buyer_receipts WHERE TRIM(COALESCE(receipt_no,'')) <> ''`)) {
+    const no = String(r.receipt_no).trim();
+    if (!no.toUpperCase().startsWith(P)) continue;
+    const rest = no.slice(prefix.length);
+    if (/^\d+$/.test(rest)) max = Math.max(max, parseInt(rest, 10));
+  }
+  return prefix + String(Math.max(max + 1, _receiptStart(cfg)));
+}
+function _receiptNoTaken(db, no, exceptId) {
+  return !!db.get(`SELECT id FROM buyer_receipts WHERE UPPER(TRIM(receipt_no)) = UPPER(TRIM(?)) AND id <> ?`, [no, exceptId || 0]);
+}
 function _receiptAudit(db, req, action, entityId, d) {
   try {
     const trade = (db.get('SELECT ano FROM auctions WHERE id = ?', [d.auction_id]) || {}).ano;
     const summary = [
-      action === 'delete' ? 'Deleted receipt' : 'Receipt recorded',
+      (action === 'delete' ? 'Deleted receipt' : action === 'update' ? 'Edited receipt' : 'Receipt recorded') + (d.receipt_no ? ` ${d.receipt_no}` : ''),
       d.invno_label ? `invoice ${d.invno_label}` : '', d.party || '',
       trade ? `Trade ${String(trade).trim()}` : '',
       `₹${Number(d.amount || 0).toFixed(2)}`, d.mode || '', d.rdate || '',
@@ -20336,16 +20363,73 @@ app.post('/api/receipts/:auctionId(\\d+)/entries', requireLotWrite, (req, res) =
     if (amount > row.balance + 0.005) {
       return res.status(400).json({ error: `Amount ₹${amount.toFixed(2)} is more than the balance ₹${row.balance.toFixed(2)} on invoice ${row.invno}.` });
     }
+    const receiptNo = String(b.receipt_no || '').trim().slice(0, 40) || nextReceiptNo(db);
+    if (_receiptNoTaken(db, receiptNo)) return res.status(409).json({ error: `Receipt No ${receiptNo} is already used — pick another.`, next: nextReceiptNo(db) });
     const user = (req.user && req.user.username) || '';
-    db.run(`INSERT INTO buyer_receipts (auction_id, buyer_key, sale, ref_type, ref_no, invno_label, amount, rdate, mode, reference, note, created_by)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [aid, row.key.buyer_key, row.key.sale || '', row.key.ref_type, row.key.ref_no, row.invno, amount, rdate, mode,
+    db.run(`INSERT INTO buyer_receipts (auction_id, receipt_no, buyer_key, sale, ref_type, ref_no, invno_label, amount, rdate, mode, reference, note, created_by)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [aid, receiptNo, row.key.buyer_key, row.key.sale || '', row.key.ref_type, row.key.ref_no, row.invno, amount, rdate, mode,
        String(b.reference || '').trim().slice(0, 80), String(b.note || '').trim().slice(0, 200), user]);
     const id = (db.get('SELECT MAX(id) AS id FROM buyer_receipts') || {}).id;
-    _receiptAudit(db, req, 'create', id, { auction_id: aid, invno_label: row.invno, party: row.trade_name || row.name, amount, mode, rdate });
+    _receiptAudit(db, req, 'create', id, { auction_id: aid, receipt_no: receiptNo, invno_label: row.invno, party: row.trade_name || row.name, amount, mode, rdate });
     const fresh = require('./auction-reports').getReceiptRows(db, aid).rows.find(r => r.invno === row.invno && r.key.buyer_key === row.key.buyer_key);
-    res.json({ ok: true, id, row: fresh || null });
+    res.json({ ok: true, id, receipt_no: receiptNo, row: fresh || null });
   } catch (e) { res.status(500).json({ error: e.message }); }
+});
+// Print one receipt as PDF. Covered by the /p/ preview-link interceptor like
+// every other PDF route, so Preview opens at /p/<id>/Receipt_<no>.pdf.
+app.get('/api/receipts/entries/:id(\\d+)/pdf', requireView, async (req, res) => {
+  try {
+    const { buffer, filename } = await require('./auction-reports').receiptPdf(getDb(), Number(req.params.id));
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${filename}"`);
+    res.send(buffer);
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+// Print every receipt on the ticked invoice rows in ONE PDF (a page each).
+// Body: { selected: [row.sel …] } from the Receipts list.
+app.post('/api/receipts/:auctionId(\\d+)/pdf', requireView, async (req, res) => {
+  try {
+    const selected = req.body && Array.isArray(req.body.selected) ? req.body.selected : [];
+    if (!selected.length) return res.status(400).json({ error: 'Tick at least one invoice to print its receipts.' });
+    const { buffer, filename, count } = await require('./auction-reports').receiptsPdfForRows(getDb(), Number(req.params.auctionId), selected);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('X-Receipt-Count', String(count));
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    res.send(buffer);
+  } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
+});
+// Edit one receipt. The new amount may use the invoice's balance PLUS what
+// this receipt already held — it still cannot take the invoice past paid.
+app.put('/api/receipts/entries/:id(\\d+)', requireLotWrite, (req, res) => {
+  try {
+    const db = getDb();
+    const e = db.get('SELECT * FROM buyer_receipts WHERE id = ?', [Number(req.params.id)]);
+    if (!e) return res.status(404).json({ error: 'Receipt not found.' });
+    const b = req.body || {};
+    const amount = b.amount != null ? Math.round((Number(b.amount) || 0) * 100) / 100 : Number(e.amount);
+    const rdate = b.rdate != null ? String(b.rdate).trim() : e.rdate;
+    const mode = b.mode != null ? String(b.mode).trim() : (e.mode || '');
+    const receiptNo = b.receipt_no != null ? String(b.receipt_no).trim().slice(0, 40) : String(e.receipt_no || '');
+    if (!(amount > 0)) return res.status(400).json({ error: 'Enter the amount received (more than ₹0).' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rdate)) return res.status(400).json({ error: 'Enter the date the money was received.' });
+    if (mode && !RECEIPT_MODES.includes(mode)) return res.status(400).json({ error: `Mode must be one of ${RECEIPT_MODES.join(', ')}.` });
+    if (!receiptNo) return res.status(400).json({ error: 'Receipt No cannot be blank.' });
+    if (_receiptNoTaken(db, receiptNo, e.id)) return res.status(409).json({ error: `Receipt No ${receiptNo} is already used — pick another.` });
+    const { rows } = require('./auction-reports').getReceiptRows(db, e.auction_id);
+    const row = rows.find(r => (r.entries || []).some(x => x.id === e.id));
+    if (row) {
+      const room = Math.round((row.balance + Number(e.amount)) * 100) / 100;
+      if (amount > room + 0.005) return res.status(400).json({ error: `Amount ₹${amount.toFixed(2)} is more than the ₹${room.toFixed(2)} still open on invoice ${row.invno}.` });
+    }
+    const user = (req.user && req.user.username) || '';
+    db.run(`UPDATE buyer_receipts SET receipt_no=?, amount=?, rdate=?, mode=?, reference=?, note=?, updated_by=?, updated_at=datetime('now','localtime') WHERE id=?`,
+      [receiptNo, amount, rdate, mode,
+       b.reference != null ? String(b.reference).trim().slice(0, 80) : (e.reference || ''),
+       b.note != null ? String(b.note).trim().slice(0, 200) : (e.note || ''), user, e.id]);
+    _receiptAudit(db, req, 'update', e.id, { auction_id: e.auction_id, receipt_no: receiptNo, invno_label: e.invno_label, party: row ? (row.trade_name || row.name) : e.buyer_key, amount, mode, rdate });
+    res.json({ ok: true, id: e.id });
+  } catch (err) { res.status(500).json({ error: err.message }); }
 });
 app.delete('/api/receipts/entries/:id(\\d+)', requireDelete, (req, res) => {
   try {
@@ -20353,7 +20437,7 @@ app.delete('/api/receipts/entries/:id(\\d+)', requireDelete, (req, res) => {
     const e = db.get('SELECT * FROM buyer_receipts WHERE id = ?', [Number(req.params.id)]);
     if (!e) return res.status(404).json({ error: 'Receipt not found.' });
     db.run('DELETE FROM buyer_receipts WHERE id = ?', [e.id]);
-    _receiptAudit(db, req, 'delete', e.id, { auction_id: e.auction_id, invno_label: e.invno_label, party: e.buyer_key, amount: e.amount, mode: e.mode, rdate: e.rdate });
+    _receiptAudit(db, req, 'delete', e.id, { auction_id: e.auction_id, receipt_no: e.receipt_no, invno_label: e.invno_label, party: e.buyer_key, amount: e.amount, mode: e.mode, rdate: e.rdate });
     res.json({ ok: true, deleted: e.id });
   } catch (err) { res.status(500).json({ error: err.message }); }
 });

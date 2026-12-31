@@ -286,6 +286,11 @@ const DEFAULTS = [
   // migration in ensureSettings() which carries the old value across.
   { key: 'proforma_invoice_prefix', value: '',          category: 'invoice', label: 'Proforma Invoice No Prefix (Collection / Buyer Stmt / Merchant XML)', type: 'text' },
   { key: 'collection_report_title', value: 'COLLECTION', category: 'invoice', label: 'Collection Report Title (heading printed on the Collection PDF / Excel)', type: 'text' },
+  // Buyer receipts (Transactions → Receipts). The next number suggested is
+  // max(used number in this prefix) + 1, never below the starting number;
+  // the operator can overwrite it per receipt. Install-wide series.
+  { key: 'receipt_prefix',   value: 'RC-', category: 'invoice', label: 'Receipt No Prefix (buyer receipts)', type: 'text' },
+  { key: 'receipt_start_no', value: '1',   category: 'invoice', label: 'Receipt Starting No (buyer receipts)', type: 'number' },
   // Debit-note numbering — what prints on the DN PDF and goes out in the Tally
   // XML / e-invoice JSON, wrapped around the stored note number:
   //     <prefix><note_no><suffix>

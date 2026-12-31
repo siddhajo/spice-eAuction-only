@@ -1128,8 +1128,9 @@ function receiptMatches(ref, buyerKey, e) {
 function getReceiptRows(db, auctionId) {
   let entries = [];
   try {
-    entries = db.all(`SELECT id, buyer_key, sale, ref_type, ref_no, invno_label, amount, rdate, mode,
-                             reference, note, created_by, created_at
+    entries = db.all(`SELECT id, COALESCE(receipt_no,'') AS receipt_no, buyer_key, sale, ref_type, ref_no,
+                             invno_label, amount, rdate, mode, reference, note, created_by, created_at,
+                             COALESCE(updated_by,'') AS updated_by, COALESCE(updated_at,'') AS updated_at
                         FROM buyer_receipts WHERE auction_id = ? ORDER BY rdate, id`, [auctionId]);
   } catch (_) { entries = []; }
   const used = new Set();
@@ -1154,6 +1155,8 @@ function getReceiptRows(db, auctionId) {
       is_proforma: r.is_proforma ? 1 : 0,
       // What the client posts back to record a receipt against this row.
       key: { buyer_key: buyerKey, sale: ref.sale, ref_type: ref.ref_type, ref_no: ref.ref_nos[0] },
+      // One string per row — what the client sends back to export a selection.
+      sel: [ref.ref_type, ref.sale, ref.ref_nos[0], buyerKey].join('|'),
       entries: mine,
     };
   });
@@ -1172,10 +1175,20 @@ function getReceiptRows(db, auctionId) {
   return { headers: RECEIPT_HEADERS, rows, totals, orphans };
 }
 
-async function receiptsXlsx(db, auctionId) {
+// `selected` (optional) — list of row `sel` strings; when given, ONLY those
+// rows are written and the total covers just them.
+async function receiptsXlsx(db, auctionId, selected) {
   _loadDateFormat(db);
   const auction = getAuctionHeader(db, auctionId);
-  const { rows, totals } = getReceiptRows(db, auctionId);
+  let { rows, totals } = getReceiptRows(db, auctionId);
+  if (Array.isArray(selected) && selected.length) {
+    const want = new Set(selected.map(String));
+    rows = rows.filter(r => want.has(r.sel));
+    totals = rows.reduce((t, r) => { t.quantity += r.quantity; t.inv_amount += r.inv_amount; t.received += r.received; t.balance += r.balance; return t; },
+      { quantity: 0, inv_amount: 0, received: 0, balance: 0 });
+    totals.quantity = Math.round(totals.quantity * 1000) / 1000;
+    for (const k of ['inv_amount', 'received', 'balance']) totals[k] = r2(totals[k]);
+  }
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Receipts');
   ws.columns = [{ width: 14 }, { width: 30 }, { width: 24 }, { width: 14 }, { width: 18 }, { width: 18 }, { width: 18 }];
@@ -1204,6 +1217,132 @@ async function receiptsXlsx(db, auctionId) {
   t.eachCell(c => { c.border = { top: { style: 'thin' }, bottom: { style: 'double' } }; });
   try { autofitColumns(ws); } catch (_) {}
   return wb.xlsx.writeBuffer();
+}
+
+// ── RECEIPT PDF (one buyer receipt) ───────────────────────────────────────
+// A5 landscape money receipt for ONE buyer_receipts row: company band, Receipt
+// No + date, "received with thanks from <buyer> the sum of Rupees … by <mode>
+// towards invoice <no>", then the invoice's position after this receipt
+// (invoice amount / received to date / balance) and the signatory block.
+// Returns { buffer, filename }. Throws 'Receipt not found' for a bad id.
+// Draw ONE receipt on the doc's current page. `ctx` carries what a run of
+// receipts shares: the auction header + register rows per auction (cached),
+// the company header and amountToWords.
+function _drawReceiptPage(doc, db, e, ctx) {
+  if (!ctx.byAuction.has(e.auction_id)) {
+    ctx.byAuction.set(e.auction_id, { auction: getAuctionHeader(db, e.auction_id), rows: getReceiptRows(db, e.auction_id).rows });
+  }
+  const { auction, rows } = ctx.byAuction.get(e.auction_id);
+  const row = rows.find(r => (r.entries || []).some(x => x.id === e.id)) || null;
+  // Received up to and INCLUDING this receipt (entries are in date, id order),
+  // so a reprint of an early part-payment shows the position as it was then.
+  let toDate = Number(e.amount) || 0;
+  if (row) {
+    toDate = 0;
+    for (const x of row.entries) { toDate += Number(x.amount) || 0; if (x.id === e.id) break; }
+  }
+  toDate = r2(toDate);
+  const invAmt = row ? row.inv_amount : null;
+  const party = row ? (row.trade_name || row.name) : (e.buyer_key || '');
+  const partySub = row && row.trade_name && row.name && row.name !== row.trade_name ? row.name : '';
+  const companyHeader = ctx.companyHeader;
+  const words = ctx.amountToWords(Number(e.amount) || 0);
+
+  const m = 28, W = doc.page.width - m * 2;
+  let y = drawCompanyHeader(doc, companyHeader, {
+    x: m, y: m, width: W, title: 'RECEIPT',
+    metaLines: [`Receipt No: ${e.receipt_no || '—'}`, `Date: ${fmtDateDMY(e.rdate)}`],
+  });
+  y += 6;
+  doc.lineWidth(0.8).moveTo(m, y).lineTo(m + W, y).stroke('#000');
+  y += 14;
+
+  // Body sentence — the legal content of a receipt.
+  const modeTxt = [e.mode, e.reference ? `Ref: ${e.reference}` : ''].filter(Boolean).join(' · ');
+  doc.fillColor('#000').font('Helvetica').fontSize(10.5);
+  doc.text('Received with thanks from ', m, y, { continued: true, width: W, lineGap: 4 })
+     .font('Helvetica-Bold').text(party + (partySub ? ` (${partySub})` : ''), { continued: true })
+     .font('Helvetica').text(' the sum of ', { continued: true })
+     .font('Helvetica-Bold').text(`${/^rupees\b/i.test(words) ? '' : 'Rupees '}${words} Only`, { continued: true })
+     .font('Helvetica').text(modeTxt ? ` by ${modeTxt}` : '', { continued: true })
+     .text(' towards Invoice No ', { continued: true })
+     .font('Helvetica-Bold').text(e.invno_label || (row && row.invno) || e.ref_no, { continued: true })
+     .font('Helvetica').text(` of e-Auction No ${String(auction.ano || '').trim()} dated ${fmtDateDMY(auction.date)}.`);
+  y = doc.y + 8;
+  if (e.note) { doc.font('Helvetica-Oblique').fontSize(9).text(`Note: ${e.note}`, m, y, { width: W }); y = doc.y + 6; }
+
+  // Amount box (left) + invoice position (right).
+  y += 4;
+  const boxW = 190, boxH = 34;
+  doc.lineWidth(1.2).rect(m, y, boxW, boxH).stroke('#000');
+  doc.font('Helvetica').fontSize(8).fillColor('#444').text('AMOUNT RECEIVED', m + 8, y + 5);
+  doc.font('Helvetica-Bold').fontSize(15).fillColor('#000').text(`Rs. ${fmtMoney(e.amount)}`, m + 8, y + 15, { width: boxW - 16 });
+  if (invAmt != null) {
+    const px = m + boxW + 24, pw = W - boxW - 24, lw = pw - 110;
+    const line = (label, val, bold, dy) => {
+      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor('#000')
+         .text(label, px, y + dy, { width: lw }).text(`Rs. ${fmtMoney(val)}`, px + lw, y + dy, { width: 110, align: 'right' });
+    };
+    line('Invoice amount', invAmt, false, 0);
+    line('Received to date (incl. this receipt)', toDate, false, 12);
+    doc.lineWidth(0.5).moveTo(px, y + 24).lineTo(px + pw, y + 24).stroke('#000');
+    line('Balance due', r2(invAmt - toDate), true, 27);
+  }
+  y += boxH + 30;
+
+  // Signatory block, pinned near the bottom.
+  const sigY = Math.max(y, doc.page.height - m - 44);
+  const forName = (companyHeader && (companyHeader.name || companyHeader.companyName)) || '';
+  doc.font('Helvetica-Bold').fontSize(9).fillColor('#000')
+     .text(`For ${forName}`, m + W / 2, sigY, { width: W / 2, align: 'right' });
+  doc.font('Helvetica').fontSize(8.5)
+     .text('Authorised Signatory', m + W / 2, sigY + 32, { width: W / 2, align: 'right' });
+  doc.font('Helvetica').fontSize(7.5).fillColor('#555')
+     .text(e.mode === 'Cheque' || e.mode === 'DD' ? 'Subject to realisation of the instrument.' : '', m, sigY + 32, { width: W / 2 });
+}
+
+// Render receipts (buyer_receipts rows, in the given order) into ONE PDF, one
+// A5-landscape page each. Returns the Buffer.
+async function _renderReceipts(db, entries) {
+  _loadDateFormat(db);
+  const ctx = { byAuction: new Map(), companyHeader: getCompanyHeader(db), amountToWords: require('./amount-words').amountToWords };
+  const doc = new PDFDocument({ size: 'A5', layout: 'landscape', margin: 28, autoFirstPage: false });
+  const bufs = []; doc.on('data', b => bufs.push(b));
+  const done = new Promise(res => doc.on('end', () => res(Buffer.concat(bufs))));
+  attachPdfkitWatermark(doc, db, 'reports');   // faint company logo — see pdf/watermark.js
+  for (const e of entries) {
+    doc.addPage({ size: 'A5', layout: 'landscape', margin: 28 });
+    _drawReceiptPage(doc, db, e, ctx);
+  }
+  doc.end();
+  return done;
+}
+
+// ── RECEIPT PDF (one buyer receipt) ───────────────────────────────────────
+// A5 landscape money receipt: company band, Receipt No + date, "received with
+// thanks from <buyer> the sum of Rupees … by <mode> towards invoice <no>", the
+// invoice's position after this receipt, and the signatory block.
+// Returns { buffer, filename }. Throws (status 404) for a bad id.
+async function receiptPdf(db, receiptId) {
+  const e = db.get('SELECT * FROM buyer_receipts WHERE id = ?', [receiptId]);
+  if (!e) { const err = new Error('Receipt not found'); err.status = 404; throw err; }
+  const safe = String(e.receipt_no || `receipt-${e.id}`).replace(/[^A-Za-z0-9._-]+/g, '-');
+  return { buffer: await _renderReceipts(db, [e]), filename: `Receipt_${safe}.pdf` };
+}
+
+// Every receipt on the ticked invoice rows of one trade (row `sel` strings, as
+// the Receipts list sends them), in list order then receipt order, in ONE PDF.
+// Throws (status 400) when the selection holds no receipt at all.
+async function receiptsPdfForRows(db, auctionId, selected) {
+  const want = new Set((selected || []).map(String));
+  const { rows } = getReceiptRows(db, auctionId);
+  const entries = [];
+  for (const r of rows) if (want.has(r.sel)) for (const x of r.entries || []) entries.push(x.id);
+  if (!entries.length) { const err = new Error('None of the selected invoices has a receipt yet.'); err.status = 400; throw err; }
+  const full = entries.map(id => db.get('SELECT * FROM buyer_receipts WHERE id = ?', [id])).filter(Boolean);
+  const auction = getAuctionHeader(db, auctionId);
+  return { buffer: await _renderReceipts(db, full), count: full.length,
+           filename: `Receipts_${String(auction.ano || '').trim() || 'trade'}.pdf` };
 }
 
 async function collectionPdf(db, auctionId) {
@@ -2480,6 +2619,8 @@ module.exports = {
   // Payments → Receipts (invoice-wise money due from buyers)
   getReceiptRows,
   receiptsXlsx,
+  receiptPdf,
+  receiptsPdfForRows,
   // Trade report — both formats. `opts.invoiceWise` switches both renderers
   // from the buyer-wise rows (from the lots) to the invoice-wise ones (the
   // documents issued) — see getInvoiceTradeReportData.

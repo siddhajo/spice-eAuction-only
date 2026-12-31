@@ -8795,7 +8795,9 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
             <option value="part">Part received</option>
             <option value="paid">Fully received</option>
           </select>
-          <button class="btn btn-a" onclick="downloadReceiptsXlsx()" style="height:38px;padding:0 16px;font-weight:600;margin-left:auto">Excel (XLSX)</button>
+          <button type="button" class="btn btn-o" id="rcpt-numbering-btn" onclick="openReceiptNumbering()" title="Receipt No prefix and starting number" style="height:38px;padding:0 12px;font-weight:600;margin-left:auto">Receipt No: <span id="rcpt-numbering-lbl">—</span> ✎</button>
+          <button class="btn btn-o" id="rcpt-print-btn" onclick="printSelectedReceipts()" disabled title="Tick invoices to print all their receipts in one PDF" style="height:38px;padding:0 14px;font-weight:600">🖨 Print Receipts</button>
+          <button class="btn btn-a" id="rcpt-xlsx-btn" onclick="downloadReceiptsXlsx()" style="height:38px;padding:0 16px;font-weight:600">Excel (XLSX)</button>
         </div>
         <!-- The list scrolls inside its own box; the coloured header sticks to
              the top and the highlighted totals row to the bottom, so both stay
@@ -8810,6 +8812,7 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
         <div id="rcpt-scroll">
           <table id="rcpt-table" style="width:100%">
             <thead><tr>
+              <th style="width:34px;text-align:center"><input type="checkbox" id="rcpt-all" title="Select all shown" onchange="toggleAllReceipts(this.checked)"></th>
               <th>Invno</th><th>TradeName</th><th>Name</th>
               <th style="text-align:right">Quantity</th><th style="text-align:right">InvAmount</th>
               <th style="text-align:right">Received</th><th style="text-align:right">Balance</th><th></th>
@@ -8824,10 +8827,11 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
 
     <!-- Receive money against one invoice: entry form + the receipts already
          taken on it (each deletable). -->
-    <div class="modal-bg" id="rcpt-modal"><div class="modal" style="max-width:560px">
-      <h2>Receive Payment</h2>
+    <div class="modal-bg" id="rcpt-modal"><div class="modal" style="max-width:640px">
+      <h2 id="rcpt-m-title">Receive Payment</h2>
       <div id="rcpt-m-head" style="font-size:13px;color:var(--text2);margin-bottom:12px"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="fg" style="margin:0"><label>Receipt No *</label><input type="text" id="rcpt-m-no" maxlength="40" autocomplete="off" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px;font-weight:700"></div>
         <div class="fg" style="margin:0"><label>Date received *</label><input type="date" id="rcpt-m-date" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px"></div>
         <div class="fg" style="margin:0"><label>Amount received (₹) *</label><input type="number" id="rcpt-m-amount" step="0.01" min="0" inputmode="decimal" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px;text-align:right"></div>
         <div class="fg" style="margin:0"><label>Mode</label>
@@ -8835,13 +8839,31 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
             <option>NEFT</option><option>RTGS</option><option>UPI</option><option>Cheque</option><option>DD</option><option>Cash</option><option>Other</option>
           </select></div>
         <div class="fg" style="margin:0"><label>Reference (UTR / cheque no)</label><input type="text" id="rcpt-m-ref" maxlength="80" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px"></div>
-        <div class="fg" style="margin:0;grid-column:1/-1"><label>Note</label><input type="text" id="rcpt-m-note" maxlength="200" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px"></div>
+        <div class="fg" style="margin:0"><label>Note</label><input type="text" id="rcpt-m-note" maxlength="200" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px"></div>
       </div>
+      <div id="rcpt-m-editing" style="display:none;margin-top:8px;font-size:12.5px;color:var(--spice-saffron-dk);font-weight:600"></div>
       <div id="rcpt-m-err" style="display:none;color:var(--spice-chili);font-size:12.5px;margin-top:8px;font-weight:600"></div>
       <div id="rcpt-m-list" style="margin-top:14px"></div>
       <div class="actions">
         <button class="btn btn-o" onclick="hideModal('rcpt-modal')">Close</button>
+        <button class="btn btn-a needs-lot-write" id="rcpt-m-saveprint" onclick="saveReceiptEntry({print:true})" style="font-weight:600">Save &amp; Print</button>
         <button class="btn btn-g needs-lot-write" id="rcpt-m-save" onclick="saveReceiptEntry()" style="font-weight:600">Save Receipt</button>
+      </div>
+    </div></div>
+
+    <!-- Receipt numbering — the same two settings as Settings → Invoice
+         Settings (receipt_prefix / receipt_start_no), editable from here. -->
+    <div class="modal-bg" id="rcpt-num-modal"><div class="modal" style="max-width:420px">
+      <h2>Receipt Numbering</h2>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="fg" style="margin:0"><label>Prefix</label><input type="text" id="rcpt-num-prefix" maxlength="20" oninput="previewReceiptNumbering()" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px"></div>
+        <div class="fg" style="margin:0"><label>Starting No</label><input type="number" id="rcpt-num-start" min="1" step="1" oninput="previewReceiptNumbering()" style="width:100%;height:38px;padding:0 10px;border:1px solid var(--border);border-radius:8px;text-align:right"></div>
+      </div>
+      <div id="rcpt-num-preview" style="font-size:12.5px;color:var(--text2);margin-top:10px"></div>
+      <div id="rcpt-num-err" style="display:none;color:var(--spice-chili);font-size:12.5px;margin-top:8px;font-weight:600"></div>
+      <div class="actions">
+        <button class="btn btn-o" onclick="hideModal('rcpt-num-modal')">Cancel</button>
+        <button class="btn btn-g" onclick="saveReceiptNumbering()" style="font-weight:600">Save</button>
       </div>
     </div></div>
 
@@ -15043,7 +15065,11 @@ const NAV_GROUPS = [
           // to the lots that carry one (lot-wise screen only — the classic
           // seller-wise screen shows advances as a column, not a filter).
           { key:'pay-adv',  tab:'payments', label:'Advances', advances:true },
-          { key:'pay-rcpt', tab:'receipts', label:'Receipts' },
+      ]},
+      // Money IN from buyers — its own tab beside Payments (money OUT to
+      // sellers), not a sub-view of it.
+      { id:'receipts', label:'Receipts', items:[
+          { key:'rcpt-main', tab:'receipts', label:'Receipts' },
       ]},
     ]},
   { id:'reports', label:'Reports &amp; Exports',
@@ -37075,23 +37101,69 @@ function loadExpAuctions(){
 }
 
 // ── Lorry Reports ─────────────────────────────────────────
-// ── Payments → Receipts ─────────────────────────────────────────
+// ── Transactions → Receipts ─────────────────────────────────────
 // Rows: GET /api/receipts/:aid (the Collection register's invoices, each with
-// received + balance from buyer_receipts). Receiving money opens #rcpt-modal.
-let _rcptData = null, _rcptRow = null;
+// received + balance from buyer_receipts). Receiving money opens #rcpt-modal;
+// ticked rows (_rcptSel, keyed on row.sel) limit the Excel export.
+let _rcptData = null, _rcptRow = null, _rcptEditId = null;
+const _rcptSel = new Set();
 const _rcptMoney = v => '₹' + fmtI(Number(v)||0, 2);
+const RCPT_ICON_EDIT = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
+const RCPT_ICON_PRINT = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>';
+const RCPT_ICON_DEL  = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>';
+const _rcptIconBtn = (cls, title, onclick, svg, color) =>
+  `<button type="button" class="${cls}" title="${title}" aria-label="${title}" onclick="${onclick}" style="background:none;border:0;cursor:pointer;padding:4px;border-radius:6px;color:${color};display:inline-flex;vertical-align:middle">${svg}</button>`;
 function _rcptToday(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 function loadReceiptAuctions(){ return fillAucSelect('rcpt-auction').then(()=>loadReceipts()); }
-async function loadReceipts(){
+async function loadReceipts(opts){
   const aid = document.getElementById('rcpt-auction')?.value;
   const body = document.getElementById('rcpt-body');
   if(!body) return;
-  const msg = t => { body.innerHTML=`<tr><td colspan="8" style="text-align:center;color:var(--text3);padding:18px">${t}</td></tr>`; document.getElementById('rcpt-foot').innerHTML=''; };
-  if(!aid){ _rcptData=null; document.getElementById('rcpt-kpis').style.display='none'; msg('Select an auction'); return; }
+  // A new trade starts with nothing ticked; a refresh after saving keeps the ticks.
+  if(!(opts && opts.keepSelection) || (_rcptData && String(_rcptData._aid) !== String(aid))) _rcptSel.clear();
+  const msg = t => { body.innerHTML=`<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:18px">${t}</td></tr>`; document.getElementById('rcpt-foot').innerHTML=''; };
+  if(!aid){ _rcptData=null; document.getElementById('rcpt-kpis').style.display='none'; msg('Select an auction'); _rcptSyncExportBtn(); return; }
   msg('Loading…');
-  try{ _rcptData = await j(`/api/receipts/${aid}`); }
+  try{ _rcptData = await j(`/api/receipts/${aid}`); _rcptData._aid = aid; }
   catch(e){ _rcptData=null; msg(esc(e.message||String(e))); return; }
+  const n = _rcptData.numbering || {};
+  document.getElementById('rcpt-numbering-lbl').textContent = `${n.prefix||''}${n.start||1} · next ${n.next||''}`;
+  // Drop ticks for rows that are no longer there.
+  const live = new Set((_rcptData.rows||[]).map(r=>r.sel));
+  [..._rcptSel].forEach(k=>{ if(!live.has(k)) _rcptSel.delete(k); });
   renderReceipts();
+}
+function _rcptVisible(){
+  if(!_rcptData) return [];
+  const q = String(document.getElementById('rcpt-search')?.value||'').trim().toLowerCase();
+  const st = document.getElementById('rcpt-status')?.value || 'all';
+  return (_rcptData.rows||[]).map((r,i)=>({r,i})).filter(({r}) =>
+    (!q || [r.invno,r.trade_name,r.name].some(v=>String(v||'').toLowerCase().includes(q)))
+    && (st==='all' || (st==='due' ? r.status!=='paid' : r.status===st)));
+}
+function _rcptSyncExportBtn(){
+  const btn = document.getElementById('rcpt-xlsx-btn'); if(!btn) return;
+  btn.textContent = _rcptSel.size ? `Excel — ${_rcptSel.size} selected` : 'Excel (XLSX)';
+  // Print counts the RECEIPTS on the ticked invoices — that is what it prints.
+  const pb = document.getElementById('rcpt-print-btn');
+  if(pb){
+    const n = ((_rcptData&&_rcptData.rows)||[]).filter(r=>_rcptSel.has(r.sel)).reduce((a,r)=>a+((r.entries||[]).length),0);
+    pb.disabled = n === 0;
+    pb.textContent = n ? `🖨 Print ${n} Receipt${n===1?'':'s'}` : '🖨 Print Receipts';
+    pb.title = _rcptSel.size && !n ? 'None of the ticked invoices has a receipt yet' : 'Tick invoices to print all their receipts in one PDF';
+  }
+  const all = document.getElementById('rcpt-all'), vis = _rcptVisible();
+  if(all){
+    const on = vis.filter(({r})=>_rcptSel.has(r.sel)).length;
+    all.checked = vis.length>0 && on===vis.length;
+    all.indeterminate = on>0 && on<vis.length;
+  }
+}
+function toggleReceiptSel(sel, on){ if(on) _rcptSel.add(sel); else _rcptSel.delete(sel); _rcptSyncExportBtn(); }
+function toggleAllReceipts(on){
+  _rcptVisible().forEach(({r})=>{ if(on) _rcptSel.add(r.sel); else _rcptSel.delete(r.sel); });
+  document.querySelectorAll('#rcpt-body input.rcpt-cb').forEach(cb=>{ cb.checked = on; });
+  _rcptSyncExportBtn();
 }
 function renderReceipts(){
   const body = document.getElementById('rcpt-body'), foot = document.getElementById('rcpt-foot');
@@ -37104,19 +37176,16 @@ function renderReceipts(){
   document.getElementById('rcpt-kpi-rcv-meta').textContent = `${T.paid||0} fully · ${T.part||0} part received`;
   document.getElementById('rcpt-kpi-bal').textContent = _rcptMoney(T.balance);
   document.getElementById('rcpt-kpi-bal-meta').textContent = `${(T.pending||0)+(T.part||0)} invoice${((T.pending||0)+(T.part||0))===1?'':'s'} with balance`;
-  const q = String(document.getElementById('rcpt-search')?.value||'').trim().toLowerCase();
-  const st = document.getElementById('rcpt-status')?.value || 'all';
   const all = _rcptData.rows||[];
-  const rows = all.map((r,i)=>({r,i})).filter(({r}) =>
-    (!q || [r.invno,r.trade_name,r.name].some(v=>String(v||'').toLowerCase().includes(q)))
-    && (st==='all' || (st==='due' ? r.status!=='paid' : r.status===st)));
+  const rows = _rcptVisible();
   if(!rows.length){
-    body.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text3);padding:18px">${all.length?'No invoice matches the filter':'No sales invoices for this auction yet'}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:18px">${all.length?'No invoice matches the filter':'No sales invoices for this auction yet'}</td></tr>`;
     foot.innerHTML='';
   } else {
     const badge = s => s==='paid' ? '<span style="font-size:10.5px;font-weight:700;color:#15803d">✓ Received</span>'
       : s==='part' ? '<span style="font-size:10.5px;font-weight:700;color:#B45309">Part</span>' : '';
     body.innerHTML = rows.map(({r,i}) => `<tr>
+      <td style="text-align:center"><input type="checkbox" class="rcpt-cb" data-sel="${esc(r.sel)}" ${_rcptSel.has(r.sel)?'checked':''} onchange="toggleReceiptSel(this.dataset.sel,this.checked)"></td>
       <td>${esc(r.invno)}${r.is_proforma?' <span title="Proforma — not yet raised" style="font-size:10px;color:var(--text3)">(PF)</span>':''}</td>
       <td>${esc(r.trade_name)}</td><td>${esc(r.name)}</td>
       <td style="text-align:right">${fmtI(r.quantity,3)}</td>
@@ -37126,17 +37195,18 @@ function renderReceipts(){
       <td style="white-space:nowrap;text-align:right">${badge(r.status)}
         <button class="btn btn-compact ${r.status==='paid'?'btn-o':'btn-g'}" style="margin-left:6px" onclick="openReceiptModal(${i})">${r.status==='paid'?'View':'Receive'}</button></td></tr>`).join('');
     const sum = k => rows.reduce((a,{r})=>a+(Number(r[k])||0),0);
-    foot.innerHTML = `<tr style="font-weight:700"><td colspan="3" style="text-align:right">Total (${rows.length} invoice${rows.length===1?'':'s'})</td>
+    foot.innerHTML = `<tr style="font-weight:700"><td></td><td colspan="3" style="text-align:right">Total (${rows.length} invoice${rows.length===1?'':'s'})</td>
       <td style="text-align:right">${fmtI(sum('quantity'),3)}</td><td style="text-align:right">${fmtI(sum('inv_amount'),2)}</td>
       <td style="text-align:right">${fmtI(sum('received'),2)}</td><td style="text-align:right">${fmtI(sum('balance'),2)}</td><td></td></tr>`;
   }
+  _rcptSyncExportBtn();
   requestAnimationFrame(fitReceiptsScroll);
   const orph = _rcptData.orphans||[], oEl = document.getElementById('rcpt-orphans');
   if(orph.length){
     oEl.style.display='';
     oEl.innerHTML = `<strong>${orph.length} receipt${orph.length===1?'':'s'} no longer match an invoice</strong> (the invoice was reverted or re-numbered): `
-      + orph.map(e=>`${esc(e.invno_label||e.ref_no)} · ${esc(e.buyer_key)} · ${_rcptMoney(e.amount)} on ${esc(fmtD(e.rdate))}`
-      + ` <button class="btn btn-o btn-compact needs-delete" onclick="deleteReceiptEntry(${e.id})">Delete</button>`).join(' &nbsp;|&nbsp; ');
+      + orph.map(e=>`${esc(e.receipt_no||'')} ${esc(e.invno_label||e.ref_no)} · ${esc(e.buyer_key)} · ${_rcptMoney(e.amount)} on ${esc(fmtD(e.rdate))}`
+      + ' ' + _rcptIconBtn('needs-delete', 'Delete receipt', `deleteReceiptEntry(${e.id})`, RCPT_ICON_DEL, 'var(--spice-chili,#b91c1c)')).join(' &nbsp;|&nbsp; ');
   } else { oEl.style.display='none'; oEl.innerHTML=''; }
 }
 // Fit the scroll box to the space left below it in the window, so the sticky
@@ -37144,75 +37214,176 @@ function renderReceipts(){
 function fitReceiptsScroll(){
   const box = document.getElementById('rcpt-scroll');
   if(!box || !box.offsetParent) return;
-  const top = box.getBoundingClientRect().top + window.scrollY;
-  box.style.maxHeight = Math.max(240, window.innerHeight - (top - window.scrollY) - 24) + 'px';
+  box.style.maxHeight = Math.max(240, window.innerHeight - box.getBoundingClientRect().top - 24) + 'px';
 }
 window.addEventListener('resize', () => { if(window._currentTab === 'receipts') fitReceiptsScroll(); });
-function openReceiptModal(i){
-  const r = (_rcptData && _rcptData.rows||[])[i]; if(!r) return;
-  _rcptRow = r;
+
+// ── Receive / edit modal ──
+function _rcptFormDisabled(off){
+  ['rcpt-m-no','rcpt-m-date','rcpt-m-amount','rcpt-m-mode','rcpt-m-ref','rcpt-m-note'].forEach(id=>document.getElementById(id).disabled=off);
+  document.getElementById('rcpt-m-save').style.visibility = off ? 'hidden' : '';
+  document.getElementById('rcpt-m-saveprint').style.visibility = off ? 'hidden' : '';
+}
+function _rcptFillForm(e){
+  document.getElementById('rcpt-m-no').value = e.receipt_no || '';
+  document.getElementById('rcpt-m-date').value = e.rdate || _rcptToday();
+  document.getElementById('rcpt-m-amount').value = e.amount != null && e.amount !== '' ? Number(e.amount).toFixed(2) : '';
+  document.getElementById('rcpt-m-mode').value = e.mode || 'NEFT';
+  document.getElementById('rcpt-m-ref').value = e.reference || '';
+  document.getElementById('rcpt-m-note').value = e.note || '';
+}
+function _rcptPaintModal(){
+  const r = _rcptRow; if(!r) return;
+  const editing = _rcptEditId != null;
+  document.getElementById('rcpt-m-title').textContent = editing ? 'Edit Receipt' : 'Receive Payment';
+  document.getElementById('rcpt-m-save').textContent = editing ? 'Update Receipt' : 'Save Receipt';
+  document.getElementById('rcpt-m-saveprint').textContent = editing ? 'Update & Print' : 'Save & Print';
   document.getElementById('rcpt-m-head').innerHTML =
     `Invoice <strong>${esc(r.invno)}</strong> · ${esc(r.trade_name||r.name)}<br>`
     + `Invoice amount <strong>${_rcptMoney(r.inv_amount)}</strong> · Received <strong>${_rcptMoney(r.received)}</strong> · Balance <strong style="color:${r.balance>0.005?'var(--spice-chili,#b91c1c)':'#15803d'}">${_rcptMoney(r.balance)}</strong>`;
-  document.getElementById('rcpt-m-date').value = _rcptToday();
-  document.getElementById('rcpt-m-amount').value = r.balance>0 ? r.balance.toFixed(2) : '';
-  document.getElementById('rcpt-m-ref').value = '';
-  document.getElementById('rcpt-m-note').value = '';
+  const ed = document.getElementById('rcpt-m-editing');
+  if(editing){
+    const e = (r.entries||[]).find(x=>x.id===_rcptEditId) || {};
+    ed.style.display=''; ed.innerHTML = `Editing receipt <strong>${esc(e.receipt_no||'')}</strong> · <a href="#" onclick="event.preventDefault();cancelReceiptEdit()">cancel edit</a>`;
+  } else { ed.style.display='none'; ed.innerHTML=''; }
   const err = document.getElementById('rcpt-m-err'); err.style.display='none'; err.textContent='';
-  const paid = r.balance <= 0.005;
-  ['rcpt-m-date','rcpt-m-amount','rcpt-m-mode','rcpt-m-ref','rcpt-m-note'].forEach(id=>document.getElementById(id).disabled=paid);
-  document.getElementById('rcpt-m-save').style.visibility = paid ? 'hidden' : '';
+  _rcptFormDisabled(!editing && r.balance <= 0.005);
   const list = document.getElementById('rcpt-m-list');
   list.innerHTML = (r.entries||[]).length
     ? `<div style="font-size:12px;font-weight:700;color:var(--text2);margin-bottom:6px">Receipts on this invoice</div>
-       <table style="width:100%;font-size:12.5px"><thead><tr><th>Date</th><th style="text-align:right">Amount</th><th>Mode</th><th>Reference</th><th>By</th><th></th></tr></thead><tbody>`
-      + r.entries.map(e=>`<tr><td>${esc(fmtD(e.rdate))}</td><td style="text-align:right">${fmtI(e.amount,2)}</td><td>${esc(e.mode||'')}</td>
-          <td>${esc(e.reference||'')}${e.note?`<div style="color:var(--text3);font-size:11px">${esc(e.note)}</div>`:''}</td><td>${esc(e.created_by||'')}</td>
-          <td><button class="btn btn-o btn-compact needs-delete" onclick="deleteReceiptEntry(${e.id})">Delete</button></td></tr>`).join('')
+       <table style="width:100%;font-size:12.5px"><thead><tr><th>Receipt No</th><th>Date</th><th style="text-align:right">Amount</th><th>Mode</th><th>Reference</th><th>By</th><th style="width:96px"></th></tr></thead><tbody>`
+      + r.entries.map(e=>`<tr${e.id===_rcptEditId?' style="background:var(--spice-saffron-lt)"':''}>
+          <td style="font-weight:700">${esc(e.receipt_no||'—')}</td><td>${esc(fmtD(e.rdate))}</td><td style="text-align:right">${fmtI(e.amount,2)}</td><td>${esc(e.mode||'')}</td>
+          <td>${esc(e.reference||'')}${e.note?`<div style="color:var(--text3);font-size:11px">${esc(e.note)}</div>`:''}</td>
+          <td>${esc(e.updated_by||e.created_by||'')}</td>
+          <td style="white-space:nowrap;text-align:right">${_rcptIconBtn('rcpt-print', 'Print receipt (PDF)', `printReceiptEntry(${e.id})`, RCPT_ICON_PRINT, 'var(--text2)')}${_rcptIconBtn('needs-lot-write rcpt-edit', 'Edit receipt', `editReceiptEntry(${e.id})`, RCPT_ICON_EDIT, 'var(--spice-saffron-dk)')}${_rcptIconBtn('needs-delete rcpt-del', 'Delete receipt', `deleteReceiptEntry(${e.id})`, RCPT_ICON_DEL, 'var(--spice-chili,#b91c1c)')}</td></tr>`).join('')
       + '</tbody></table>'
     : '<div style="font-size:12px;color:var(--text3)">Nothing received against this invoice yet.</div>';
-  showModal('rcpt-modal');
-  if(!paid) setTimeout(()=>{ const a=document.getElementById('rcpt-m-amount'); a.focus(); a.select(); }, 50);
 }
-async function saveReceiptEntry(){
+function openReceiptModal(i){
+  const r = (_rcptData && _rcptData.rows||[])[i]; if(!r) return;
+  _rcptRow = r; _rcptEditId = null;
+  _rcptFillForm({ receipt_no: (_rcptData.numbering||{}).next || '', rdate: _rcptToday(), amount: r.balance>0 ? r.balance : '', mode: document.getElementById('rcpt-m-mode').value });
+  _rcptPaintModal();
+  showModal('rcpt-modal');
+  if(r.balance > 0.005) setTimeout(()=>{ const a=document.getElementById('rcpt-m-amount'); a.focus(); a.select(); }, 50);
+}
+function editReceiptEntry(id){
+  const e = (_rcptRow && _rcptRow.entries||[]).find(x=>x.id===id); if(!e) return;
+  _rcptEditId = id;
+  _rcptFillForm(e);
+  _rcptPaintModal();
+  setTimeout(()=>document.getElementById('rcpt-m-amount').focus(), 30);
+}
+function cancelReceiptEdit(){
+  _rcptEditId = null;
+  const r = _rcptRow;
+  _rcptFillForm({ receipt_no: (_rcptData.numbering||{}).next || '', rdate: _rcptToday(), amount: r.balance>0 ? r.balance : '' });
+  _rcptPaintModal();
+}
+async function saveReceiptEntry(opts){
+  opts = opts || {};
   const r = _rcptRow; if(!r) return;
   const aid = document.getElementById('rcpt-auction')?.value;
   const err = document.getElementById('rcpt-m-err');
   const show = m => { err.textContent=m; err.style.display=''; };
+  const receipt_no = document.getElementById('rcpt-m-no').value.trim();
   const amount = Number(document.getElementById('rcpt-m-amount').value);
   const rdate = document.getElementById('rcpt-m-date').value;
+  const editing = _rcptEditId != null;
+  const old = editing ? Number(((r.entries||[]).find(x=>x.id===_rcptEditId)||{}).amount)||0 : 0;
+  const room = Math.round((r.balance + old)*100)/100;
+  if(!receipt_no) return show('Enter the Receipt No.');
   if(!(amount>0)) return show('Enter the amount received.');
   if(!rdate) return show('Enter the date the money was received.');
-  if(amount > r.balance + 0.005) return show(`Amount is more than the balance ${_rcptMoney(r.balance)}.`);
-  const btn = document.getElementById('rcpt-m-save'); btn.disabled = true;
+  if(amount > room + 0.005) return show(`Amount is more than the ${_rcptMoney(room)} still open on this invoice.`);
+  const payload = { receipt_no, amount, rdate,
+    mode: document.getElementById('rcpt-m-mode').value,
+    reference: document.getElementById('rcpt-m-ref').value,
+    note: document.getElementById('rcpt-m-note').value };
+  const btn = document.getElementById('rcpt-m-save'), btn2 = document.getElementById('rcpt-m-saveprint');
+  btn.disabled = true; btn2.disabled = true;
+  const editedId = _rcptEditId;
   try{
-    const res = await fetch(B+`/api/receipts/${aid}/entries`, { method:'POST',
+    const res = await fetch(B + (editing ? `/api/receipts/entries/${_rcptEditId}` : `/api/receipts/${aid}/entries`), {
+      method: editing ? 'PUT' : 'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+T},
-      body: JSON.stringify({ key:r.key, amount, rdate,
-        mode: document.getElementById('rcpt-m-mode').value,
-        reference: document.getElementById('rcpt-m-ref').value,
-        note: document.getElementById('rcpt-m-note').value }) });
+      body: JSON.stringify(editing ? payload : Object.assign({ key:r.key }, payload)) });
     const d = await res.json().catch(()=>({}));
-    if(!res.ok) return show(d.error || 'Could not save the receipt.');
+    if(!res.ok){
+      if(res.status===409 && d.next && !editing) document.getElementById('rcpt-m-no').value = d.next;
+      return show(d.error || 'Could not save the receipt.');
+    }
     hideModal('rcpt-modal');
-    toast(`Receipt of ${_rcptMoney(amount)} saved for invoice ${r.invno}`);
-    await loadReceipts();
-  } finally { btn.disabled = false; }
+    toast(editing ? `Receipt ${receipt_no} updated` : `Receipt ${d.receipt_no||receipt_no} of ${_rcptMoney(amount)} saved for invoice ${r.invno}`);
+    _rcptEditId = null;
+    await loadReceipts({ keepSelection:true });
+    if(opts.print) await printReceiptEntry(editing ? editedId : d.id);
+  } finally { btn.disabled = false; btn2.disabled = false; }
+}
+// One receipt as PDF — opened at /p/<id>/Receipt_<no>.pdf (never a blob URL;
+// see _pdfPreviewHref), where the browser's viewer prints or saves it.
+async function printReceiptEntry(id){
+  if(!id) return;
+  const e = (_rcptRow && (_rcptRow.entries||[]).find(x=>x.id===id)) || {};
+  const safe = String(e.receipt_no || ('receipt-'+id)).replace(/[^A-Za-z0-9._-]+/g,'-');
+  await fetchPdfWithOverlay('Building receipt PDF…', `/api/receipts/entries/${id}/pdf`, `Receipt_${safe}.pdf`);
 }
 async function deleteReceiptEntry(id){
-  if(!confirm('Delete this receipt? The amount goes back onto the invoice balance.')) return;
+  const e = (_rcptRow && (_rcptRow.entries||[]).find(x=>x.id===id)) || ((_rcptData&&_rcptData.orphans)||[]).find(x=>x.id===id) || {};
+  if(!confirm(`Delete receipt ${e.receipt_no||''}? The amount goes back onto the invoice balance.`)) return;
   const res = await fetch(B+`/api/receipts/entries/${id}`, { method:'DELETE', headers:{'Authorization':'Bearer '+T} });
   const d = await res.json().catch(()=>({}));
   if(!res.ok){ toast(d.error || 'Could not delete the receipt'); return; }
   hideModal('rcpt-modal');
   toast('Receipt deleted');
-  await loadReceipts();
+  _rcptEditId = null;
+  await loadReceipts({ keepSelection:true });
+}
+
+// ── Receipt numbering (same settings as Settings → Invoice Settings) ──
+function openReceiptNumbering(){
+  const n = (_rcptData && _rcptData.numbering) || {};
+  document.getElementById('rcpt-num-prefix').value = n.prefix != null ? n.prefix : ((window._sdata&&window._sdata.receipt_prefix)||'');
+  document.getElementById('rcpt-num-start').value = n.start || 1;
+  const err = document.getElementById('rcpt-num-err'); err.style.display='none';
+  previewReceiptNumbering();
+  showModal('rcpt-num-modal');
+}
+function previewReceiptNumbering(){
+  const p = document.getElementById('rcpt-num-prefix').value.trim();
+  const st = parseInt(document.getElementById('rcpt-num-start').value,10) || 1;
+  document.getElementById('rcpt-num-preview').innerHTML = `Receipts will be numbered <strong>${esc(p)}${st}</strong>, <strong>${esc(p)}${st+1}</strong>, … — continuing after the highest number already used with this prefix.`;
+}
+async function saveReceiptNumbering(){
+  const err = document.getElementById('rcpt-num-err');
+  const prefix = document.getElementById('rcpt-num-prefix').value.trim();
+  const start = parseInt(document.getElementById('rcpt-num-start').value,10);
+  if(!(start>=1)){ err.textContent='Starting No must be 1 or more.'; err.style.display=''; return; }
+  const res = await fetch(B+'/api/company-settings', { method:'PUT',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+T},
+    body: JSON.stringify({ settings:{ receipt_prefix: prefix, receipt_start_no: String(start) } }) });
+  const d = await res.json().catch(()=>({}));
+  if(!res.ok){ err.textContent = d.error || (res.status===403 ? 'You need permission to change settings.' : 'Could not save.'); err.style.display=''; return; }
+  hideModal('rcpt-num-modal');
+  toast('Receipt numbering saved');
+  await loadReceipts({ keepSelection:true });
+}
+// Every receipt on the ticked invoices, one page each, in ONE PDF.
+async function printSelectedReceipts(){
+  const aid = document.getElementById('rcpt-auction')?.value;
+  const selected = [..._rcptSel];
+  if(!aid || !selected.length){ toast('Tick the invoices whose receipts you want to print'); return; }
+  await fetchPdfWithOverlay('Building receipts PDF…', `/api/receipts/${aid}/pdf`, `Receipts_${anoForAid(aid)||aid}.pdf`, { selected });
 }
 async function downloadReceiptsXlsx(){
   const aid = document.getElementById('rcpt-auction')?.value;
   if(!aid){ toast('Select an auction first'); return; }
-  await withOverlay('Generating Receipts (XLSX)…', async () => {
-    const r = await fetch(B+`/api/receipts/${aid}/xlsx`,{headers:{'Authorization':'Bearer '+T}});
+  const selected = [..._rcptSel];
+  await withOverlay(`Generating Receipts (XLSX${selected.length?` — ${selected.length} selected`:''})…`, async () => {
+    const r = await fetch(B+`/api/receipts/${aid}/xlsx`, selected.length
+      ? { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+T}, body: JSON.stringify({ selected }) }
+      : { headers:{'Authorization':'Bearer '+T} });
     if(!r.ok){ let m='Receipts export failed'; try{const e=await r.json(); if(e.error) m=e.error;}catch(_){} toast(m); return; }
     const blob = await r.blob();
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
