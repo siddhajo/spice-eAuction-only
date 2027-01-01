@@ -19818,6 +19818,11 @@ function individualRegOpts(req) {
     // carry no buyer FK). Same rule: '' is a real pick (the unregistered
     // buyers), undefined means no identity was supplied.
     gstin: (req.query.gstin === undefined ? null : req.query.gstin),
+    // Merchants only: 'pending' | 'received' | '' (all) — see getMerchantRegister.
+    status: req.query.status || '',
+    // Merchants only: comma-separated invoice refs (row.ref) — limits the
+    // register to exactly those invoices (the WhatsApp statement).
+    refs: req.query.refs ? String(req.query.refs) : null,
   };
 }
 

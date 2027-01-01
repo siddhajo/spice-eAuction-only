@@ -4735,6 +4735,15 @@ body[data-dark="1"] .dt-scroll tbody tr:hover{background:#334155}
   color:var(--spice-text-main)
 }
 .dt-foot-sel td strong{color:var(--spice-cardamom-dk)}
+/* EXTRA footer rows BELOW the grand total (config.afterTotals) — e.g. the
+   Merchants register's Closing Balance. A solid accent fill so the figure
+   the operator is looking for stands out from the pale totals strip; sticky
+   like the totals, with `bottom` offsets stacked from JS (stackFooter). */
+.dt-foot .dt-foot-extra td{
+  background:var(--spice-turmeric);border-top:1px solid var(--spice-turmeric);
+  color:#1f2937;box-shadow:none
+}
+.dt-foot .dt-foot-extra td strong{color:#1f2937;font-size:14px}
 .dt-sel-tag,.dt-all-tag{
   display:inline-block;padding:2px 8px;border-radius:5px;color:#fff;
   font-size:10px;font-weight:700;letter-spacing:.4px
@@ -9578,6 +9587,12 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
           <div class="fg" style="margin:0;display:none" id="reg-branch-wrap"><label>Depot</label>
             <select id="reg-branch"><option value="">— All depots —</option></select>
           </div>
+          <!-- Merchants Individual only: Pending = invoices with a balance
+               still due (unpaid or part-paid), Received = invoices paid in
+               full; each invoice's receipt rows follow it. -->
+          <div class="fg" style="margin:0;display:none" id="reg-status-wrap"><label>Status</label>
+            <select id="reg-status" onchange="loadRegister()"><option value="">All</option><option value="pending">Pending</option><option value="received">Received</option></select>
+          </div>
           <div class="fg" style="margin:0;display:none" id="reg-sale-wrap"><label>Sale Type</label>
             <select id="reg-sale"><option value="">All</option><option value="L">Local (L)</option><option value="I">Inter-state (I)</option><option value="E">Export (E)</option><option value="W">Withdrawn (W)</option><option value="N">N/A (N)</option></select>
           </div>
@@ -9585,6 +9600,9 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
           <button class="btn btn-a" onclick="exportRegister('xlsx')">Export XLSX</button>
           <button class="btn btn-orange" onclick="exportRegister('pdf')">Export PDF</button>
           <button class="btn btn-orange" id="reg-certificate-btn" style="display:none" onclick="generateCertificate()">Certificate</button>
+          <!-- Merchants Individual only: one statement PDF per merchant, of
+               the ticked rows' invoices, sent on WhatsApp. -->
+          <button class="btn feat-whatsapp" id="reg-wa-btn" style="display:none;background:#25D366;color:#fff;font-weight:600" onclick="whatsappSelectedMerchantRows()" title="Send the ticked invoices to each merchant as a statement on WhatsApp">📱 WhatsApp Selected</button>
         </div>
         <div style="font-size:11.5px;color:var(--text3);margin-bottom:8px">Pick an Auction for a single auction, or leave it on “All auctions” and set a From/To date range. The date range is ignored when a specific auction is selected.</div>
         <div style="overflow-x:auto;max-height:520px"><table id="reg-table"><thead id="reg-head"></thead><tbody id="reg-body"></tbody></table></div>
@@ -9982,7 +10000,7 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
 </div>
 
 <!-- MODALS -->
-<div class="modal-bg" id="trader-view-modal"><div class="modal" style="max-width:560px">
+<div class="modal-bg" id="trader-view-modal"><div class="modal" style="max-width:920px;max-height:calc(96vh / var(--zf))">
   <h2 id="trader-view-title">Seller</h2>
   <!-- Two tabs: the seller's details (what this card always showed) and their
        turnover for a financial year. See viewTraderDetails / tvLoadTurnover. -->
@@ -9990,8 +10008,8 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
     <button type="button" class="tv-tab" data-tv="info" role="tab" onclick="tvShowTab('info')">Info</button>
     <button type="button" class="tv-tab" data-tv="turnover" role="tab" onclick="tvShowTab('turnover')">Turnover</button>
   </div>
-  <div id="trader-view-body" data-tv-pane="info"></div>
-  <div id="trader-view-turnover" data-tv-pane="turnover" style="display:none"></div>
+  <div id="trader-view-body" data-tv-pane="info" style="display:none"></div>
+  <div id="trader-view-turnover" data-tv-pane="turnover"></div>
   <div class="actions">
     <button class="btn btn-o" onclick="hideModal('trader-view-modal')">Close</button>
     <!-- Editing a seller needs trader_write; view-only users see the card without it. -->
@@ -12691,13 +12709,37 @@ const DataTable = (function(){
     if (!picked.length) { selRow.hidden = true; return; }
     selRow.innerHTML = footCells(s.cols, picked, cfg.labelCol, cfg.label || 'Selected');
     selRow.hidden = false;
-    // Both footer rows are sticky at the bottom of the scroll box, so this
-    // one has to be lifted clear of the grand-total row below it. Measured
-    // rather than hard-coded — the grand-total row's height moves with the
-    // font size and with any column that wraps.
-    const allRow = table.querySelector('tfoot .dt-foot-all');
-    const lift = allRow ? allRow.offsetHeight : 0;
-    Array.from(selRow.cells).forEach(td => { td.style.bottom = lift + 'px'; });
+    stackFooter(table);
+  }
+
+  // Every footer row is sticky at the bottom of the scroll box, so each one
+  // has to be lifted clear of the visible rows beneath it or they pin on top
+  // of each other. Measured rather than hard-coded — a row's height moves
+  // with the font size and with any column that wraps.
+  function stackFooter(table){
+    const foot = table && table.querySelector('tfoot'); if (!foot) return;
+    let lift = 0;
+    Array.from(foot.rows).reverse().forEach(tr => {
+      if (tr.hidden) return;
+      Array.from(tr.cells).forEach(td => { td.style.bottom = lift + 'px'; });
+      lift += tr.offsetHeight;
+    });
+  }
+
+  // Extra footer rows below the grand total — config.afterTotals(rows) returns
+  // [{ label, labelCol, values:{ colKey: number } }] computed over the same
+  // filtered rows as the totals. Numbers use the column's own fmt.
+  function extraFootRows(s, rows){
+    if (typeof s.afterTotals !== 'function') return '';
+    let extra = [];
+    try { extra = s.afterTotals(rows) || []; } catch (_) { extra = []; }
+    return extra.map(x => '<tr class="dt-foot-extra">' + s.cols.map(c => {
+      if (x.labelCol && c.key === x.labelCol) return `<td><strong>${esc(x.label || '')}</strong></td>`;
+      const v = x.values && x.values[c.key];
+      if (v == null || v === '') return '<td></td>';
+      const fmt = c.fmt ? c.fmt(Number(v) || 0) : (Number(v) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+      return `<td class="num"><strong>${fmt}</strong></td>`;
+    }).join('') + '</tr>').join('');
   }
 
   function render(tbodyId){
@@ -12796,7 +12838,7 @@ const DataTable = (function(){
     const newInner = `
       <thead class="dt-head"><tr>${headCells}</tr></thead>
       <tbody id="${tbodyId}">${bodyRows || emptyRow}</tbody>
-      <tfoot class="dt-foot">${selFoot}<tr class="dt-foot-all">${totals}</tr></tfoot>
+      <tfoot class="dt-foot">${selFoot}<tr class="dt-foot-all">${totals}</tr>${extraFootRows(s, filtered)}</tfoot>
     `;
     table.innerHTML = newInner;
     // Row objects in the order they were just written to the DOM — this is
@@ -12820,6 +12862,7 @@ const DataTable = (function(){
     wrap.querySelectorAll(':scope > .dt-toolbar, :scope > .dt-loadmore').forEach(el => el.remove());
     wrap.insertAdjacentHTML('afterbegin', toolbar);
     if (loadMore) wrap.insertAdjacentHTML('beforeend', loadMore);
+    stackFooter(table);
   }
 
   return {
@@ -12848,7 +12891,9 @@ const DataTable = (function(){
         // labelCol — column key the "Selected" tag is stamped into
         // The screen keeps owning selection; it just calls
         // DataTable.refreshSelection(tbodyId) whenever a tick changes.
-        selectionTotals: config.selectionTotals
+        selectionTotals: config.selectionTotals,
+        // Opt-in extra footer rows BELOW the grand total — see extraFootRows.
+        afterTotals: config.afterTotals
       };
       render(tbodyId);
     },
@@ -33436,17 +33481,19 @@ function viewTraderDetails(t){
     const bankRows = banks.map((b, i) => {
       const label = banks.length > 1 ? `Bank ${i+1}` : 'Bank';
       const parts = [b.bank_name, b.ifsc, b.acctnum, b.account_type, b.holder_name].filter(Boolean).join(' · ');
-      return `<tr><td style="padding:6px 10px;color:var(--text2);font-size:12px;width:40%">${label}</td><td style="padding:6px 10px;font-size:13px">${esc(parts)||'<span style="color:var(--text3)">—</span>'}</td></tr>`;
+      return `<tr><td style="padding:6px 10px;color:var(--text2);font-size:12px;width:20%">${label}</td><td style="padding:6px 10px;font-size:13px">${esc(parts)||'<span style="color:var(--text3)">—</span>'}</td></tr>`;
     }).join('');
-    html+=`<div style="margin-bottom:16px"><h3 style="font-size:13px;color:var(--green);margin:0 0 6px 0;padding-bottom:4px;border-bottom:1.5px solid var(--green-border)">Banking (${banks.length} account${banks.length>1?'s':''})</h3><table style="width:100%">${bankRows}</table></div>`;
+    html+=`<div style="margin-bottom:16px;grid-column:1/-1"><h3 style="font-size:13px;color:var(--green);margin:0 0 6px 0;padding-bottom:4px;border-bottom:1.5px solid var(--green-border)">Banking (${banks.length} account${banks.length>1?'s':''})</h3><table style="width:100%">${bankRows}</table></div>`;
   }
-  document.getElementById('trader-view-body').innerHTML=html||'<p style="color:var(--text3);text-align:center;padding:20px">No details available</p>';
+  // Sections sit in two columns on the wide card, so the whole record fits
+  // without scrolling; narrow screens fall back to one column.
+  document.getElementById('trader-view-body').innerHTML=html?`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:0 24px;align-items:start">${html}</div>`:'<p style="color:var(--text3);text-align:center;padding:20px">No details available</p>';
   document.getElementById('trader-view-title').textContent=t.name||'Seller';
   document.getElementById('trader-view-edit-btn').onclick=()=>{hideModal('trader-view-modal');openTraderEdit(t)};
-  // Every open starts on Info (the first tab). Turnover is still fetched
-  // now (for the current FY) so switching to it is instant.
+  // Info is the first tab, but every open starts on Turnover (user
+  // 2027-01-01). Info is already rendered, so switching to it is instant.
   _tvTrader = t;
-  tvShowTab('info');
+  tvShowTab('turnover');
   tvLoadTurnover(t.id, '');
   showModal('trader-view-modal');
 }
@@ -51372,6 +51419,10 @@ function onRegTypeChange(){
   if (saleWrap) saleWrap.style.display = (type === 'sales') ? '' : 'none';
   if (auctionWrap) auctionWrap.style.display = (indiv || godownReg || pendingReg || chalanReg) ? 'none' : '';
   if (partyWrap) partyWrap.style.display = (indiv || pendingReg) ? '' : 'none';
+  const statusWrap = document.getElementById('reg-status-wrap');
+  if (statusWrap) statusWrap.style.display = (type === 'merchant') ? '' : 'none';
+  const waBtn = document.getElementById('reg-wa-btn');
+  if (waBtn) waBtn.style.display = (type === 'merchant') ? '' : 'none';
   const certBtn = document.getElementById('reg-certificate-btn');
   if (certBtn) certBtn.style.display = (type === 'pooler') ? '' : 'none';
   // Godown Register — a stock sheet, read per depot.
@@ -51656,6 +51707,18 @@ function poolerSummaryRows(rows){
     { label:'Withdrawn', values:{ qty:sum(wd,'qty'),   value:sum(wd,'value')   } },
   ];
 }
+// Closing Balance for the Merchants Individual register's footer: invoice
+// rows' amounts less every receipt, over the rows currently shown. Matches
+// getMerchantRegister's summary.closing (a receipt row's Invoice cell is the
+// balance still due, display only, so it is never summed).
+function merchantClosingRow(rows){
+  let inv = 0, rec = 0;
+  (rows || []).forEach(r => {
+    if (r.kind !== 'receipt') inv += Number(r.invoice) || 0;
+    rec += Number(r.receipt) || 0;
+  });
+  return [{ label:'Closing Balance', labelCol:'party', values:{ invoice: Math.round((inv - rec) * 100) / 100 } }];
+}
 function regColumns(type){
   // Delivery Challan book. A challan is a GATE PASS, not a money document:
   // what matters is which number went out, on what lorry, to whom, carrying
@@ -51738,6 +51801,10 @@ function regColumns(type){
     { key:'invoice', label:'Invoice', sort:'number', numeric:true, fmt:regFmtNum(2) },
   ];
   if (type === 'merchant') return [
+    // Tick rows to send on WhatsApp. Ticking a receipt row picks its invoice.
+    { key:'_select', label:'', sortable:false, searchable:false, noTotal:true,
+      labelHTML:'<input type="checkbox" id="mreg-select-all" onclick="event.stopPropagation();mregToggleAll(this.checked)" title="Select / clear all shown" style="cursor:pointer;width:16px;height:16px;vertical-align:middle;accent-color:var(--green)">',
+      render:(r)=>`<input type="checkbox" class="mreg-cb" data-ref="${esc(r.ref||'')}" data-party="${esc(r.party||'')}" data-gstin="${esc(r.gstin||'')}" data-buyer="${esc(r.buyer||'')}" style="cursor:pointer">` },
     { key:'party', label:'Merchant', sort:'text' },
     { key:'date', label:'Date', sort:'text' },
     { key:'tno', label:'TNo', sort:'text' },
@@ -51745,7 +51812,9 @@ function regColumns(type){
     { key:'recp', label:'Recp', sort:'text' },
     // A receipt row repeats its invoice's Qty and shows the balance still due
     // in Invoice — display only; the totals count invoice rows.
+    // Receipt rows carry no Qty (blank) — only the invoice row counts it.
     { key:'qty', label:'Qty', sort:'number', numeric:true, fmt:regFmtNum(3),
+      render:(r)=> r.kind === 'receipt' || r.qty == null ? '' : regFmtNum(3)(r.qty),
       totalValue:(r)=> r.kind === 'receipt' ? 0 : r.qty },
     { key:'invoice', label:'Invoice', sort:'number', numeric:true, fmt:regFmtNum(2),
       totalValue:(r)=> r.kind === 'receipt' ? 0 : r.invoice },
@@ -51835,6 +51904,10 @@ function indivRegParams(){
   const party = partyEl ? partyEl.value : '';
   const p = new URLSearchParams({ kind: type });
   if (from && to) { p.set('from', from); p.set('to', to); }
+  if (type === 'merchant') {
+    const st = (document.getElementById('reg-status') || {}).value || '';
+    if (st) p.set('status', st);
+  }
   if (party) {
     p.set('party', party);
     // Two parties can share a name, so the name alone selected both. The
@@ -51860,11 +51933,17 @@ async function loadRegister(){
     // record, prefixed with the party name).
     const rows = [];
     (data && data.parties || []).forEach(p => {
-      (p.rows || []).forEach(r => rows.push(Object.assign({ party: p.name, phone: p.phone || '' }, r)));
+      // gstin rides along: the Merchants WhatsApp statement keys a merchant
+      // on name + GSTIN, and the rows themselves do not carry it.
+      (p.rows || []).forEach(r => rows.push(Object.assign({ party: p.name, phone: p.phone || '', gstin: p.gstin || '' }, r)));
     });
+    _regIndivRows = rows;
     DataTable.mount('reg-body', rows, {
       columns: regColumns(type),
       summaryRows: type === 'pooler' ? poolerSummaryRows : undefined,
+      // Merchants: a highlighted, sticky Closing Balance row under the totals
+      // — the same figure the XLSX / PDF print (invoices − receipts).
+      afterTotals: type === 'merchant' ? merchantClosingRow : undefined,
       paginate: true,
       emptyState: { icon:'document', title:'No records', body:'No register entries for this selection.' }
     });
@@ -51883,6 +51962,57 @@ async function loadRegister(){
     paginate: true,
     emptyState: { icon:'document', title:'No records', body:'No register entries for this selection.' }
   });
+}
+// ── Merchants Individual: WhatsApp the ticked rows ──────────────
+// One message per MERCHANT (name + GSTIN — trade names repeat): a statement
+// PDF of the ticked rows' invoices (each with all its receipts in the date
+// range), built by the same register export the PDF button uses, narrowed
+// with `refs`. Follows the queue contract: prepare() per row, never a
+// pre-built batch.
+let _regIndivRows = [];
+function mregToggleAll(on){
+  document.querySelectorAll('#reg-body .mreg-cb').forEach(cb => { cb.checked = !!on; });
+}
+async function whatsappSelectedMerchantRows(){
+  if (document.getElementById('reg-type').value !== 'merchant') return;
+  const ticked = Array.from(document.querySelectorAll('#reg-body .mreg-cb:checked'));
+  if (!ticked.length) { alert('Tick one or more rows first'); return; }
+  const groups = new Map();
+  ticked.forEach(cb => {
+    const party = cb.dataset.party || '', gstin = cb.dataset.gstin || '';
+    const k = party + '\u0000' + gstin;
+    if (!groups.has(k)) groups.set(k, { party, gstin, buyer: cb.dataset.buyer || '', refs: new Set() });
+    if (cb.dataset.ref) groups.get(k).refs.add(cb.dataset.ref);
+  });
+  const from = document.getElementById('reg-from').value;
+  const to = document.getElementById('reg-to').value;
+  const company = await _getCompanyName();
+  const fmt = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const items = [...groups.values()].filter(g => g.refs.size).map(g => ({
+    name: g.party,
+    ref: { type: 'merchant_statement', id: `${g.party}|${g.gstin}` },
+    prepare: async () => {
+      // Figures from the rows the PDF will carry: every row of these invoices.
+      const mine = _regIndivRows.filter(r => r.party === g.party && (r.gstin || '') === g.gstin && g.refs.has(r.ref));
+      const inv = mine.filter(r => r.kind !== 'receipt').reduce((a, r) => a + (Number(r.invoice) || 0), 0);
+      const rec = mine.reduce((a, r) => a + (Number(r.receipt) || 0), 0);
+      const bal = Math.round((inv - rec) * 100) / 100;
+      const p = new URLSearchParams({ kind: 'merchant', format: 'pdf', party: g.party, gstin: g.gstin, refs: [...g.refs].join(',') });
+      if (from && to) { p.set('from', from); p.set('to', to); }
+      const blob = await _fetchPdfBlob('/api/exports/individual-register?' + p.toString());
+      const phone = await _lookupBuyerPhone(g.party, g.buyer);
+      const n = g.refs.size;
+      const what = `your ACCOUNT STATEMENT for ${n} invoice${n === 1 ? '' : 's'} (balance due ₹${fmt(bal)}) is attached.`;
+      return {
+        phone, blob,
+        filename: `Statement_${g.party}.pdf`,
+        message: `${g.party} ${company} ACCOUNT STATEMENT — ${n} invoice${n === 1 ? '' : 's'}, balance due ₹${fmt(bal)}`,
+        params: [g.party, what, company],
+      };
+    },
+  }));
+  if (!items.length) { alert('The ticked rows carry no invoice reference — reload the register and try again'); return; }
+  await _runWaQueue(items);
 }
 async function exportRegister(format){
   const type = document.getElementById('reg-type').value;

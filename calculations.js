@@ -3143,16 +3143,39 @@ function getMerchantRegister(db, opts = {}) {
   }
   q += " ORDER BY i.buyer1, i.gstin, i.date, i.ano, CAST(NULLIF(i.invo,'') AS INTEGER), i.invo";
   const invRows = db.all(q, params);
+  // `ref` names the invoice a row belongs to (auction | sale series | invo) —
+  // the key the WhatsApp statement uses to print exactly the ticked invoices.
+  // `buyer` is the buyer code, the phone lookup's unique key.
+  const refOf = (r) => `${r._aid}|${String(r._sale || '').trim().toUpperCase()}|${String(r.invo || '').trim()}`;
   const strip = ({ _aid, _sale, _buyer, _iso, ...rest }) => rest;
+  const refs = opts.refs == null ? null
+    : new Set((Array.isArray(opts.refs) ? opts.refs : String(opts.refs).split(',')).map(x => String(x).trim()).filter(Boolean));
+  // Pending / Received filter (opts.status). An invoice is RECEIVED once its
+  // receipts — all of them, whatever the date range — cover it in full, and
+  // PENDING while any balance is still due (unpaid or part-paid). Its receipt
+  // rows go wherever the invoice goes. Anything else means "all".
+  const status = ['pending', 'received'].includes(String(opts.status || '').toLowerCase())
+    ? String(opts.status).toLowerCase() : '';
+  const hitFor = (r) => receiptsBy && receiptsBy.get(`${r._aid}|${String(r._sale || '').trim().toUpperCase()}|${r._buyer}|${String(r.invo || '').trim()}`);
+  const keep = (r) => {
+    if (refs && !refs.has(refOf(r))) return false;
+    if (!status) return true;
+    const hit = hitFor(r);
+    const due = hit ? hit.inv_amount : (Number(r.invoice) || 0);
+    const paid = hit ? hit.entries.reduce((a, e) => a + (Number(e.amount) || 0), 0) : 0;
+    const settled = paid > 0 && Math.round((due - paid) * 100) <= 0;
+    return status === 'received' ? settled : !settled;
+  };
   let rows;
   if (!receiptsBy) {
-    rows = invRows.map(r => strip({ ...r, kind: 'invoice', date: _ddmmyyyy(r.date) }));
+    rows = invRows.filter(keep).map(r => strip({ ...r, kind: 'invoice', ref: refOf(r), buyer: r._buyer, date: _ddmmyyyy(r.date) }));
   } else {
     const inRange = (iso) => !ranged || (String(iso || '') >= opts.from && String(iso || '') <= opts.to);
     const all = [];
     invRows.forEach((r, seq) => {
-      all.push({ ...r, kind: 'invoice', _iso: String(r.date || ''), _seq: seq, _sub: 0 });
-      const hit = receiptsBy.get(`${r._aid}|${String(r._sale || '').trim().toUpperCase()}|${r._buyer}|${String(r.invo || '').trim()}`);
+      if (!keep(r)) return;
+      all.push({ ...r, kind: 'invoice', ref: refOf(r), buyer: r._buyer, _iso: String(r.date || ''), _seq: seq, _sub: 0 });
+      const hit = hitFor(r);
       if (!hit) return;
       let paid = 0;
       hit.entries.forEach((e, n) => {
@@ -3160,10 +3183,11 @@ function getMerchantRegister(db, opts = {}) {
         all.push({
           party: r.party, gstin: r.gstin, party_key: r.party_key,
           tno: r.tno, date: e.rdate, invo: r.invo, recp: e.receipt_no || '',
-          qty: r.qty,
+          // Blank: the quantity belongs to the invoice row, not its receipts.
+          qty: null,
           invoice: Math.round((hit.inv_amount - paid) * 100) / 100,
           receipt: Number(e.amount) || 0,
-          kind: 'receipt', receipt_id: e.id,
+          kind: 'receipt', receipt_id: e.id, ref: refOf(r), buyer: r._buyer,
           _iso: String(e.rdate || ''), _seq: seq, _sub: n + 1,
         });
       });

@@ -1699,6 +1699,8 @@ async function renderIndividualRegisterPdf(db, type, extra) {
     from: extra.from || null, to: extra.to || null, party: extra.party || null,
     traderId: (extra.traderId === undefined ? null : extra.traderId),
     gstin: (extra.gstin === undefined ? null : extra.gstin),
+    status: extra.status || '',
+    refs: extra.refs || null,
   };
   const data = type === 'seller_individual' ? getSellerRegister(db, opts)
              : type === 'merchant_individual' ? getMerchantRegister(db, opts)
