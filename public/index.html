@@ -9987,11 +9987,11 @@ select.pay-lot-bank:disabled{background:#f3f4f6;color:var(--text3);cursor:not-al
   <!-- Two tabs: the seller's details (what this card always showed) and their
        turnover for a financial year. See viewTraderDetails / tvLoadTurnover. -->
   <div class="tv-tabs" role="tablist" style="display:flex;gap:4px;border-bottom:1.5px solid var(--border);margin:0 0 14px">
-    <button type="button" class="tv-tab" data-tv="turnover" role="tab" onclick="tvShowTab('turnover')">Turnover</button>
     <button type="button" class="tv-tab" data-tv="info" role="tab" onclick="tvShowTab('info')">Info</button>
+    <button type="button" class="tv-tab" data-tv="turnover" role="tab" onclick="tvShowTab('turnover')">Turnover</button>
   </div>
-  <div id="trader-view-turnover" data-tv-pane="turnover"></div>
-  <div id="trader-view-body" data-tv-pane="info" style="display:none"></div>
+  <div id="trader-view-body" data-tv-pane="info"></div>
+  <div id="trader-view-turnover" data-tv-pane="turnover" style="display:none"></div>
   <div class="actions">
     <button class="btn btn-o" onclick="hideModal('trader-view-modal')">Close</button>
     <!-- Editing a seller needs trader_write; view-only users see the card without it. -->
@@ -33443,10 +33443,10 @@ function viewTraderDetails(t){
   document.getElementById('trader-view-body').innerHTML=html||'<p style="color:var(--text3);text-align:center;padding:20px">No details available</p>';
   document.getElementById('trader-view-title').textContent=t.name||'Seller';
   document.getElementById('trader-view-edit-btn').onclick=()=>{hideModal('trader-view-modal');openTraderEdit(t)};
-  // Turnover tab: fetched now (for the current FY) so switching tabs is
-  // instant. Every open starts on Turnover (the first tab).
+  // Every open starts on Info (the first tab). Turnover is still fetched
+  // now (for the current FY) so switching to it is instant.
   _tvTrader = t;
-  tvShowTab('turnover');
+  tvShowTab('info');
   tvLoadTurnover(t.id, '');
   showModal('trader-view-modal');
 }
